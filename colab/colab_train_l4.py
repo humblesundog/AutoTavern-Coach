@@ -21,16 +21,29 @@ def run(cmd: list[str], cwd: Path | None = None) -> None:
     subprocess.run(cmd, cwd=cwd or REPO_ROOT, check=True)
 
 
+def _crates_tree_hash() -> str:
+    try:
+        out = subprocess.check_output(
+            ["git", "rev-parse", "HEAD:crates"], cwd=REPO_ROOT, text=True, stderr=subprocess.DEVNULL
+        ).strip()
+        if out:
+            return out[:12]
+    except Exception:
+        pass
+    return "local"
+
+
 def ensure_taverngym_wheel(wheel_cache_dir: Path) -> None:
-    """Install cached taverngym .whl from Google Drive in ~2s, or build & cache once."""
-    wheel_cache_dir.mkdir(parents=True, exist_ok=True)
-    cached = sorted(wheel_cache_dir.glob("taverngym-*.whl"), key=lambda p: p.stat().st_mtime, reverse=True)
+    """Install cached taverngym .whl from Google Drive in ~2s, or build & cache once per crates/ hash."""
+    scoped_dir = wheel_cache_dir / f"crates_{_crates_tree_hash()}"
+    scoped_dir.mkdir(parents=True, exist_ok=True)
+    cached = sorted(scoped_dir.glob("taverngym-*.whl"), key=lambda p: p.stat().st_mtime, reverse=True)
     if cached:
         print(f"Found cached wheel on Drive: {cached[0]}", flush=True)
         run([sys.executable, "-m", "pip", "install", "--force-reinstall", "--quiet", str(cached[0])])
         return
 
-    print("No cached wheel found. Installing Rust toolchain (if needed) and building release wheel once...", flush=True)
+    print("No cached wheel for current crates/. Installing Rust toolchain (if needed) and building release wheel once...", flush=True)
     if shutil.which("cargo") is None:
         run(
             [
@@ -48,10 +61,15 @@ def ensure_taverngym_wheel(wheel_cache_dir: Path) -> None:
     built = sorted(out_dir.glob("taverngym-*.whl"), key=lambda p: p.stat().st_mtime, reverse=True)
     if not built:
         raise RuntimeError("maturin build succeeded but no wheel found in target/wheels")
-    dst = wheel_cache_dir / built[0].name
+    dst = scoped_dir / built[0].name
     shutil.copy2(built[0], dst)
     print(f"Cached wheel to Drive: {dst}", flush=True)
     run([sys.executable, "-m", "pip", "install", "--force-reinstall", "--quiet", str(dst)])
+
+
+def ensure_runtime_deps() -> None:
+    """Ensure ONNX export & CPU inference verification deps are present on Colab."""
+    run([sys.executable, "-m", "pip", "install", "--quiet", "onnx>=1.16", "onnxruntime>=1.19"])
 
 
 def main() -> None:
@@ -71,6 +89,7 @@ def main() -> None:
 
     if not args.skip_wheel:
         ensure_taverngym_wheel(wheel_dir)
+    ensure_runtime_deps()
 
     run(
         [
