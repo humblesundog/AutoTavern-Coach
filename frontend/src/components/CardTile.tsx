@@ -15,17 +15,19 @@ interface CardTileProps {
   onClick?: () => void
 }
 
-const KW_LABELS: Record<string, { label: string; color: string }> = {
-  TAUNT: { label: '嘲讽', color: 'bg-slate-600/80 text-slate-100' },
-  DIVINE_SHIELD: { label: '圣盾', color: 'bg-amber-500/80 text-slate-950' },
-  REBORN: { label: '复生', color: 'bg-sky-500/80 text-slate-950' },
-  VENOMOUS: { label: '烈毒', color: 'bg-emerald-500/80 text-slate-950' },
-  POISONOUS: { label: '剧毒', color: 'bg-emerald-500/80 text-slate-950' },
-  WINDFURY: { label: '风怒', color: 'bg-cyan-400/80 text-slate-950' },
-  CLEAVE: { label: '狂战', color: 'bg-rose-500/80 text-white' },
-  DEATHRATTLE: { label: '亡语', color: 'bg-purple-500/80 text-white' },
-  BATTLECRY: { label: '战吼', color: 'bg-indigo-500/80 text-white' },
-  MAGNETIC: { label: '磁力', color: 'bg-orange-500/80 text-slate-950' },
+const KW_LABELS: Record<string, string> = {
+  TAUNT: '嘲讽',
+  DIVINE_SHIELD: '圣盾',
+  REBORN: '复生',
+  VENOMOUS: '烈毒',
+  POISONOUS: '剧毒',
+  WINDFURY: '风怒',
+  MEGA_WINDFURY: '超级风怒',
+  CLEAVE: '狂战',
+  DEATHRATTLE: '亡语',
+  BATTLECRY: '战吼',
+  MAGNETIC: '磁力',
+  STEALTH: '潜行',
 }
 
 export const CardTile: React.FC<CardTileProps> = ({
@@ -48,83 +50,108 @@ export const CardTile: React.FC<CardTileProps> = ({
   return (
     <div
       onClick={onClick}
+      role={onClick ? 'button' : undefined}
+      tabIndex={onClick ? 0 : undefined}
+      onKeyDown={
+        onClick
+          ? (e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault()
+                onClick()
+              }
+            }
+          : undefined
+      }
       className={[
-        'relative flex flex-col justify-between overflow-hidden rounded-xl border transition select-none',
-        compact ? 'w-24 h-28 p-1.5' : 'w-32 h-40 p-2',
-        golden
-          ? 'border-amber-400 bg-gradient-to-b from-amber-950/60 to-slate-900 shadow-[0_0_16px_rgba(245,158,11,0.28)]'
-          : 'border-slate-700/80 bg-[#1b2232]',
-        highlight ? 'ring-2 ring-emerald-400' : '',
-        onClick ? 'cursor-pointer hover:-translate-y-0.5 hover:border-amber-400/80' : '',
+        'group relative flex flex-col overflow-hidden rounded-xl border bg-white transition-colors select-none',
+        compact ? 'w-[108px]' : 'w-[132px]',
+        golden ? 'border-amber-400/90 bg-amber-50/25' : 'border-neutral-200',
+        highlight ? 'ring-2 ring-blue-600 ring-offset-1' : '',
+        onClick ? 'cursor-pointer hover:border-neutral-400 hover:bg-neutral-50/60' : '',
       ].join(' ')}
     >
-      {/* Background HearthstoneJSON cached art with graceful CSS fallback */}
-      {!imgErr && cardId && (
-        <img
-          src={`/api/art/art/${encodeURIComponent(cardId)}`}
-          alt={displayName}
-          loading="lazy"
-          onError={() => setImgErr(true)}
-          className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-35"
-        />
-      )}
-      <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/55 to-slate-950/20" />
+      {/* Top artwork band */}
+      <div
+        className={[
+          'relative w-full overflow-hidden border-b border-neutral-100 bg-neutral-100',
+          compact ? 'h-12' : 'h-16',
+        ].join(' ')}
+      >
+        {!imgErr && cardId ? (
+          <img
+            src={`/api/art/art/${encodeURIComponent(cardId)}`}
+            alt={displayName}
+            loading="lazy"
+            onError={() => setImgErr(true)}
+            className="h-full w-full object-cover object-center"
+          />
+        ) : (
+          <div className="flex h-full w-full items-center justify-center text-[10px] font-medium text-neutral-400">
+            {cardId ? cardId.slice(0, 10) : '无卡图'}
+          </div>
+        )}
 
-      {/* Header badges */}
-      <div className="relative z-10 flex items-center justify-between gap-1">
+        {/* Corner meta badges on image band — kept compact & non-overlapping */}
         {tier !== undefined && tier > 0 && (
-          <span className="rounded bg-amber-500/90 px-1.5 py-0.5 text-[10px] font-bold text-slate-950">
-            ★{tier}
+          <span className="absolute left-1.5 top-1.5 rounded bg-white/95 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-neutral-900 shadow-sm tabular-nums">
+            {tier}本
           </span>
         )}
         {cost !== undefined && cost > 0 && (
-          <span className="rounded bg-yellow-400/90 px-1.5 py-0.5 text-[10px] font-bold text-slate-950">
+          <span className="absolute right-1.5 top-1.5 rounded bg-neutral-900/90 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white tabular-nums">
             {cost}金
           </span>
         )}
         {golden && (
-          <span className="ml-auto rounded bg-amber-300/20 px-1 text-[10px] font-semibold text-amber-300">
+          <span className="absolute bottom-1 right-1.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-amber-800">
             金
           </span>
         )}
       </div>
 
-      {/* Card Name + Keywords */}
-      <div className="relative z-10 my-auto">
-        <div
-          className={`font-semibold leading-tight text-slate-100 drop-shadow ${
-            compact ? 'text-[11px]' : 'text-xs'
-          } line-clamp-2`}
-          title={`${displayName} (${cardId})`}
-        >
-          {displayName}
-        </div>
-        {keywords.length > 0 && (
-          <div className="mt-1 flex flex-wrap gap-0.5">
-            {keywords.slice(0, 3).map((kw) => {
-              const info = KW_LABELS[kw.toUpperCase()]
-              return (
+      {/* Card body: title + quiet monochrome keywords + stats */}
+      <div className={compact ? 'flex flex-1 flex-col justify-between gap-1.5 p-2' : 'flex flex-1 flex-col justify-between gap-2 p-2.5'}>
+        <div className="min-w-0">
+          <div
+            className={[
+              'font-medium leading-snug text-neutral-900 line-clamp-2',
+              compact ? 'text-[11px] min-h-[28px]' : 'text-xs min-h-[32px]',
+            ].join(' ')}
+            title={`${displayName} (${cardId})`}
+          >
+            {displayName}
+          </div>
+
+          {keywords.length > 0 && (
+            <div className="mt-1 flex flex-wrap gap-1">
+              {keywords.slice(0, 2).map((kw) => (
                 <span
                   key={kw}
-                  className={`rounded px-1 py-0.5 text-[9px] font-medium ${
-                    info?.color || 'bg-slate-700 text-slate-200'
-                  }`}
+                  className="rounded border border-neutral-200 bg-neutral-50 px-1 py-0.5 text-[10px] font-medium leading-none text-neutral-600"
                 >
-                  {info?.label || kw}
+                  {KW_LABELS[kw.toUpperCase()] || kw}
                 </span>
-              )
-            })}
+              ))}
+              {keywords.length > 2 && (
+                <span className="rounded border border-neutral-200 bg-neutral-50 px-1 py-0.5 text-[10px] leading-none text-neutral-500">
+                  +{keywords.length - 2}
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+
+        {atk !== undefined && hp !== undefined && (
+          <div className="flex items-center justify-between border-t border-neutral-100 pt-1.5 text-xs font-semibold tabular-nums">
+            <span className="text-neutral-900" title="攻击力">
+              攻 {atk}
+            </span>
+            <span className="text-neutral-600" title="生命值">
+              血 {hp}
+            </span>
           </div>
         )}
       </div>
-
-      {/* Stats Footer */}
-      {atk !== undefined && hp !== undefined && (
-        <div className="relative z-10 flex items-center justify-between text-xs font-bold">
-          <span className="rounded-md bg-amber-600/90 px-1.5 py-0.5 text-white shadow">{atk}</span>
-          <span className="rounded-md bg-rose-600/90 px-1.5 py-0.5 text-white shadow">{hp}</span>
-        </div>
-      )}
     </div>
   )
 }
