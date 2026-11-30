@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "description": "Ready-to-run OpenAI Codex task queue for AutoTavern Coach Workbench (executed via scripts/codex_queue.py)",
+  "tasks": [
+    {
+      "id": "T01",
+      "title": "Add TavernBench automated RL checkpoint scoring in training/eval/bench_eval.py",
+      "branch": "feat/t01-tavernbench-rl-eval",
+      "prompt_file": "docs/tasks/T01_bench_eval_runner.md",
+      "verify_cmd": "python3 -X utf8 -m pytest tests/test_training_pipeline.py",
+      "status": "pending",
+      "attempts": 0,
+      "max_attempts": 3
+    },
+    {
+      "id": "T02",
+      "title": "Expand Power.log parser coverage for Battlegrounds trinkets, magnetic attachments & hero powers",
+      "branch": "feat/t02-powerlog-extended-tags",
+      "prompt_file": "docs/tasks/T02_powerlog_extended.md",
+      "verify_cmd": "python3 -X utf8 -m pytest tests/test_training_pipeline.py",
+      "status": "pending",
+      "attempts": 0,
+      "max_attempts": 3
+    },
+    {
+      "id": "T03",
+      "title": "Add compact desktop overlay mode & turn-by-turn diff view to frontend Coach UI",
+      "branch": "feat/t03-frontend-overlay-diff",
+      "prompt_file": "docs/tasks/T03_frontend_overlay_diff.md",
+      "verify_cmd": "cd frontend && npm run build",
+      "status": "pending",
+      "attempts": 0,
+      "max_attempts": 3
+    }
+  ]
+}

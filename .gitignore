@@ -48,3 +48,10 @@ guard-*.json
 *.npz
 *.npy
 *.pkl
+
+# Coach workbench runtime & frontend build artifacts
+!training/data/sample_power.log
+/data/
+frontend/node_modules/
+frontend/dist/
+

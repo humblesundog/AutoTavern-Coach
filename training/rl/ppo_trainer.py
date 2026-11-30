@@ -1,0 +1,401 @@
+"""High-throughput Masked PPO Trainer with Option A 8-seat PFSP League, BF16, Grad Accum & Colab Auto-Resume."""
+
+from __future__ import annotations
+
+import copy
+import json
+import math
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+import taverngym
+from taverngym import BatchEnv
+from training.config import TrainConfig
+from training.data.card_features import prepare_card_table
+from training.data.obs_parser import ObsLayout
+from training.models.checkpoint import load_checkpoint, save_checkpoint
+from training.models.entity_transformer import EntityTransformer
+from training.rl.league import OpponentLibraryAdapter, PFSPPool
+from training.rl.rollout_buffer import AsyncSlotRolloutBuffer, FlatBatch
+
+
+def resolve_device(device_pref: str) -> torch.device:
+    if device_pref == "auto":
+        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    return torch.device(device_pref)
+
+
+class PPOTrainer:
+    """Self-simulation PPO trainer supporting 18M models on Colab L4 and local RTX 4060."""
+
+    def __init__(
+        self,
+        cfg: TrainConfig,
+        card_cache_path: str | Path = "data/card_features.pt",
+        kl_anchor_ckpt: str | Path | None = None,
+        on_metric: Callable[[dict[str, Any]], None] | None = None,
+    ):
+        self.cfg = cfg
+        self.device = resolve_device(cfg.device)
+        self.use_bf16 = cfg.ppo.use_bf16 and self.device.type == "cuda" and torch.cuda.is_bf16_supported()
+        self.amp_dtype = torch.bfloat16 if self.use_bf16 else torch.float32
+        self.on_metric = on_metric
+
+        self.run_dir = Path(cfg.ppo.run_dir)
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        self.ckpt_dir = self.run_dir / "checkpoints"
+        self.ckpt_dir.mkdir(parents=True, exist_ok=True)
+        self.metrics_path = self.run_dir / "metrics.jsonl"
+
+        torch.manual_seed(cfg.ppo.seed)
+        np.random.seed(cfg.ppo.seed)
+
+        self.layout = ObsLayout.from_engine()
+        card_table = prepare_card_table(
+            cache_path=card_cache_path,
+            text_encoder=cfg.text_encoder,
+            text_dim=cfg.model.text_emb_dim,
+        )
+        self.model = EntityTransformer(
+            cfg.model,
+            self.layout,
+            card_table["static"],
+            card_table["text_emb"] if cfg.model.use_text_emb else None,
+        ).to(self.device)
+
+        if cfg.ppo.torch_compile and hasattr(torch, "compile") and self.device.type == "cuda":
+            self.model_exec = torch.compile(self.model)
+        else:
+            self.model_exec = self.model
+
+        self.optimizer = torch.optim.AdamW(
+            self.model.parameters(),
+            lr=cfg.ppo.lr,
+            weight_decay=cfg.ppo.weight_decay,
+            eps=1e-5,
+        )
+
+        # Optional KL anchor reference policy for stage-to-stage continual training
+        self.anchor_model: EntityTransformer | None = None
+        if kl_anchor_ckpt and cfg.ppo.kl_anchor_coef > 0:
+            self.anchor_model, _ = load_checkpoint(kl_anchor_ckpt, device=self.device, strict_contract=True)
+            self.anchor_model.eval()
+            for p in self.anchor_model.parameters():
+                p.requires_grad_(False)
+
+        # Build BatchEnv: Option A controls all 8 seats for PFSP league self-play
+        controlled = tuple(range(cfg.ppo.controlled_seats))
+        self.env = BatchEnv(
+            n_games=cfg.ppo.n_games,
+            seed=cfg.ppo.seed,
+            controlled=controlled,
+            config={"turn_action_caps": list(cfg.ppo.turn_action_caps)},
+            threads=cfg.ppo.threads,
+        )
+
+        # Seat masks across flattened slots: slot i belongs to seat (i % k)
+        k = len(controlled)
+        seat_ids = np.arange(self.env.n_slots) % k
+        if cfg.ppo.league_enabled and k > 1:
+            n_learn = max(1, min(cfg.ppo.learner_seats, k))
+            self.learner_slot_mask = seat_ids < n_learn
+        else:
+            self.learner_slot_mask = np.ones(self.env.n_slots, dtype=bool)
+        self.opp_slot_mask = ~self.learner_slot_mask
+
+        self.league = PFSPPool(
+            max_size=cfg.ppo.max_pool_size,
+            pfsp_power=cfg.ppo.pfsp_power,
+            seed=cfg.ppo.seed + 17,
+        )
+        self.opp_library = OpponentLibraryAdapter(cfg.ppo.opponent_library_path or None)
+        self.buffer = AsyncSlotRolloutBuffer(
+            n_slots=self.env.n_slots,
+            gamma=cfg.ppo.gamma,
+            gae_lambda=cfg.ppo.gae_lambda,
+            store_fp16=cfg.ppo.store_obs_fp16,
+        )
+
+        self.iteration = 0
+        self.total_steps = 0
+        self.best_avg_place = 9.0
+        self._stop_requested = False
+
+    def request_stop(self) -> None:
+        self._stop_requested = True
+
+    def resume_if_available(self, resume_path: str | Path | None = "auto") -> bool:
+        """Resume from latest checkpoint (essential for Google Colab reconnects)."""
+        if not resume_path:
+            return False
+        target = self.ckpt_dir / "latest.pt" if str(resume_path) == "auto" else Path(resume_path)
+        if not target.is_file():
+            return False
+        loaded_model, payload = load_checkpoint(target, device=self.device, strict_contract=True)
+        self.model.load_state_dict(loaded_model.state_dict(), strict=True)
+        if payload.get("optimizer_state"):
+            self.optimizer.load_state_dict(payload["optimizer_state"])
+        self.iteration = int(payload.get("iteration", 0))
+        self.total_steps = int(payload.get("total_steps", 0))
+        self.best_avg_place = float(payload.get("metrics", {}).get("best_avg_place", 9.0))
+        # Seed league pool with resumed weights so self-play immediately faces strong opponents
+        self.league.add_snapshot(self.model, self.iteration)
+        return True
+
+    def _cosine_lr(self, it: int) -> float:
+        total = max(1, self.cfg.ppo.total_iterations)
+        frac = min(1.0, it / total)
+        lr_max, lr_min = self.cfg.ppo.lr, self.cfg.ppo.min_lr
+        return lr_min + 0.5 * (lr_max - lr_min) * (1.0 + math.cos(math.pi * frac))
+
+    @torch.no_grad()
+    def _collect_rollout(self) -> tuple[FlatBatch | None, dict[str, Any]]:
+        self.model.eval()
+        self.buffer.reset_batch()
+        opp_model, opp_id = self.league.sample_opponent(self.model, self.device)
+        opp_placements: list[int] = []
+        t0 = time.perf_counter()
+
+        obs = self.env.observe()
+        for _ in range(self.cfg.ppo.rollout_steps):
+            ready = obs["ready"]
+            actions = np.zeros(self.env.n_slots, dtype=np.int64)
+
+            # 1) Learner slots
+            l_idx = np.flatnonzero(ready & self.learner_slot_mask)
+            if l_idx.size > 0:
+                f_t = torch.from_numpy(obs["features"][l_idx]).to(self.device)
+                c_t = torch.from_numpy(obs["cards"][l_idx]).to(self.device)
+                m_t = torch.from_numpy(obs["action_mask"][l_idx]).to(self.device)
+                with torch.autocast(device_type=self.device.type, dtype=self.amp_dtype, enabled=self.use_bf16):
+                    act_t, lp_t, val_t, _ = self.model_exec.act(f_t, c_t, m_t, deterministic=False)
+                act_np = act_t.cpu().numpy()
+                actions[l_idx] = act_np
+                self.buffer.add_step(
+                    l_idx,
+                    obs["features"][l_idx],
+                    obs["cards"][l_idx],
+                    obs["action_mask"][l_idx],
+                    act_np,
+                    lp_t.cpu().numpy(),
+                    val_t.cpu().numpy(),
+                )
+
+            # 2) PFSP opponent slots (historical snapshot policy)
+            o_idx = np.flatnonzero(ready & self.opp_slot_mask)
+            if o_idx.size > 0:
+                f_t = torch.from_numpy(obs["features"][o_idx]).to(self.device)
+                c_t = torch.from_numpy(obs["cards"][o_idx]).to(self.device)
+                m_t = torch.from_numpy(obs["action_mask"][o_idx]).to(self.device)
+                with torch.autocast(device_type=self.device.type, dtype=self.amp_dtype, enabled=self.use_bf16):
+                    o_act, _, _, _ = opp_model.act(f_t, c_t, m_t, deterministic=False)
+                actions[o_idx] = o_act.cpu().numpy()
+
+            rewards, dones, info = self.env.step(actions)
+            self.buffer.apply_outcomes(self.learner_slot_mask, rewards, dones, info["placement"])
+
+            # Track opponent placements for PFSP winrate update
+            o_done = np.flatnonzero(dones & self.opp_slot_mask)
+            for s in o_done:
+                pl = int(info["placement"][s])
+                if 1 <= pl <= 8:
+                    opp_placements.append(pl)
+
+            obs = self.env.observe()
+
+        # Bootstrap remaining open learner trajectories with final V(s)
+        bootstrap: dict[int, float] = {}
+        l_open = np.array([s for s in np.flatnonzero(self.learner_slot_mask) if self.buffer._open[int(s)]])
+        if l_open.size > 0:
+            f_t = torch.from_numpy(obs["features"][l_open]).to(self.device)
+            c_t = torch.from_numpy(obs["cards"][l_open]).to(self.device)
+            m_t = torch.from_numpy(obs["action_mask"][l_open]).to(self.device)
+            with torch.autocast(device_type=self.device.type, dtype=self.amp_dtype, enabled=self.use_bf16):
+                _, val_t, _ = self.model_exec(f_t, c_t, m_t)
+            for idx, s in enumerate(l_open):
+                bootstrap[int(s)] = float(val_t[idx].item())
+
+        batch = self.buffer.build_batch(bootstrap)
+        elapsed = max(1e-6, time.perf_counter() - t0)
+        l_places = self.buffer.completed_placements
+        l_avg = float(np.mean(l_places)) if l_places else 0.0
+        o_avg = float(np.mean(opp_placements)) if opp_placements else 4.5
+        if l_places and opp_placements:
+            self.league.record_result(opp_id, l_avg, o_avg)
+
+        stats = {
+            "rollout_s": round(elapsed, 3),
+            "n_samples": int(batch.actions.shape[0]) if batch is not None else 0,
+            "steps_per_sec": round((batch.actions.shape[0] if batch is not None else 0) / elapsed, 1),
+            "episodes_done": len(l_places),
+            "train_avg_place": round(l_avg, 3) if l_places else None,
+            "train_first_rate": round(float(np.mean([p == 1 for p in l_places])), 4) if l_places else None,
+            "train_top4_rate": round(float(np.mean([p <= 4 for p in l_places])), 4) if l_places else None,
+            "opponent_id": opp_id,
+        }
+        return batch, stats
+
+    def _ppo_update(self, batch: FlatBatch) -> dict[str, float]:
+        self.model.train()
+        n = batch.actions.shape[0]
+        mb = min(self.cfg.ppo.minibatch_size, n)
+        accum = max(1, self.cfg.ppo.grad_accum_steps)
+
+        pg_losses, vf_losses, pl_losses, entropies, approx_kls, anchor_kls = [], [], [], [], [], []
+        self.optimizer.zero_grad(set_to_none=True)
+        micro_step = 0
+
+        for _ in range(self.cfg.ppo.ppo_epochs):
+            perm = torch.randperm(n)
+            for start in range(0, n, mb):
+                idx = perm[start : start + mb]
+                f = batch.features[idx].to(self.device, dtype=torch.float32, non_blocking=True)
+                c = batch.cards[idx].to(self.device, non_blocking=True)
+                m = batch.action_mask[idx].to(self.device, non_blocking=True)
+                a = batch.actions[idx].to(self.device, non_blocking=True)
+                old_lp = batch.old_log_probs[idx].to(self.device, non_blocking=True)
+                old_v = batch.old_values[idx].to(self.device, non_blocking=True)
+                ret = batch.returns[idx].to(self.device, non_blocking=True)
+                adv = batch.advantages[idx].to(self.device, non_blocking=True)
+                pl = batch.placements[idx].to(self.device, non_blocking=True)
+
+                with torch.autocast(device_type=self.device.type, dtype=self.amp_dtype, enabled=self.use_bf16):
+                    new_lp, ent, new_v, pl_logits, logits = self.model_exec.evaluate_actions(f, c, m, a)
+
+                log_ratio = new_lp - old_lp
+                ratio = log_ratio.exp()
+                pg1 = -adv * ratio
+                pg2 = -adv * ratio.clamp(1.0 - self.cfg.ppo.clip_coef, 1.0 + self.cfg.ppo.clip_coef)
+                pg_loss = torch.max(pg1, pg2).mean()
+
+                # Clipped value loss
+                v_clipped = old_v + (new_v - old_v).clamp(-self.cfg.ppo.clip_coef, self.cfg.ppo.clip_coef)
+                vf_loss = 0.5 * torch.max((new_v - ret).pow(2), (v_clipped - ret).pow(2)).mean()
+
+                # Auxiliary 8-way placement classification loss on completed episodes
+                valid_pl = pl >= 0
+                if valid_pl.any():
+                    pl_loss = F.cross_entropy(pl_logits[valid_pl], pl[valid_pl])
+                else:
+                    pl_loss = torch.zeros((), device=self.device)
+
+                ent_mean = ent.mean()
+                loss = (
+                    pg_loss
+                    + self.cfg.ppo.vf_coef * vf_loss
+                    + self.cfg.ppo.placement_coef * pl_loss
+                    - self.cfg.ppo.ent_coef * ent_mean
+                )
+
+                # Optional KL Anchor to previous stage checkpoint
+                akl_val = 0.0
+                if self.anchor_model is not None and self.cfg.ppo.kl_anchor_coef > 0:
+                    with torch.no_grad():
+                        ref_logits, _, _ = self.anchor_model(f, c, m)
+                    p_new = F.log_softmax(logits, dim=-1)
+                    p_ref = F.softmax(ref_logits, dim=-1)
+                    kl = F.kl_div(p_new, p_ref, reduction="batchmean")
+                    loss = loss + self.cfg.ppo.kl_anchor_coef * kl
+                    akl_val = float(kl.item())
+
+                (loss / accum).backward()
+                micro_step += 1
+                if micro_step % accum == 0 or (start + mb >= n):
+                    torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.cfg.ppo.max_grad_norm)
+                    self.optimizer.step()
+                    self.optimizer.zero_grad(set_to_none=True)
+
+                with torch.no_grad():
+                    approx_kl = ((ratio - 1.0) - log_ratio).mean().item()
+                pg_losses.append(float(pg_loss.item()))
+                vf_losses.append(float(vf_loss.item()))
+                pl_losses.append(float(pl_loss.item()))
+                entropies.append(float(ent_mean.item()))
+                approx_kls.append(float(approx_kl))
+                anchor_kls.append(akl_val)
+
+        return {
+            "pg_loss": round(float(np.mean(pg_losses)), 5),
+            "vf_loss": round(float(np.mean(vf_losses)), 5),
+            "placement_loss": round(float(np.mean(pl_losses)), 5),
+            "entropy": round(float(np.mean(entropies)), 4),
+            "approx_kl": round(float(np.mean(approx_kls)), 5),
+            "anchor_kl": round(float(np.mean(anchor_kls)), 5),
+        }
+
+    def train(self, max_iterations: int | None = None, resume: str | Path | None = "auto") -> dict[str, Any]:
+        """Run PPO + PFSP training loop with automatic checkpointing and metrics logging."""
+        self.resume_if_available(resume)
+        target_iters = max_iterations or self.cfg.ppo.total_iterations
+        if not self.league.snapshots:
+            self.league.add_snapshot(self.model, self.iteration)
+
+        last_record: dict[str, Any] = {}
+        while self.iteration < target_iters and not self._stop_requested:
+            self.iteration += 1
+            lr = self._cosine_lr(self.iteration)
+            for pg in self.optimizer.param_groups:
+                pg["lr"] = lr
+
+            batch, roll_stats = self._collect_rollout()
+            if batch is None or batch.actions.shape[0] == 0:
+                continue
+
+            self.total_steps += int(batch.actions.shape[0])
+            t_upd = time.perf_counter()
+            upd_stats = self._ppo_update(batch)
+            upd_s = round(time.perf_counter() - t_upd, 3)
+
+            if self.iteration % self.cfg.ppo.snapshot_interval == 0:
+                self.league.add_snapshot(self.model, self.iteration)
+
+            record = {
+                "iteration": self.iteration,
+                "total_steps": self.total_steps,
+                "lr": round(lr, 7),
+                "update_s": upd_s,
+                "league_size": len(self.league.snapshots),
+                "params": self.model.count_parameters(),
+                "timestamp": time.time(),
+                **roll_stats,
+                **upd_stats,
+            }
+
+            if self.iteration % self.cfg.ppo.save_interval == 0 or self.iteration == target_iters:
+                save_checkpoint(
+                    self.ckpt_dir / "latest.pt",
+                    self.model,
+                    self.optimizer,
+                    iteration=self.iteration,
+                    total_steps=self.total_steps,
+                    train_cfg=self.cfg,
+                    metrics=record,
+                )
+                save_checkpoint(
+                    self.ckpt_dir / f"iter_{self.iteration:05d}.pt",
+                    self.model,
+                    optimizer=None,
+                    iteration=self.iteration,
+                    total_steps=self.total_steps,
+                    train_cfg=self.cfg,
+                    metrics=record,
+                )
+
+            with open(self.metrics_path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(record) + "\n")
+            if self.on_metric:
+                self.on_metric(record)
+            last_record = record
+
+        return {
+            "iterations_completed": self.iteration,
+            "total_steps": self.total_steps,
+            "latest_checkpoint": str(self.ckpt_dir / "latest.pt"),
+            "metrics_path": str(self.metrics_path),
+            "last_metrics": last_record,
+        }

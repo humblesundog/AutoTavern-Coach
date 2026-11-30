@@ -1,0 +1,13 @@
+# Core dependencies for AutoTavern Coach Workbench & Self-Training
+# On local RTX 4060 / Colab L4, install CUDA PyTorch from https://pytorch.org/get-started/locally/
+numpy>=1.26
+torch>=2.3
+fastapi>=0.115
+uvicorn[standard]>=0.30
+httpx>=0.27
+python-multipart>=0.0.9
+websockets>=12.0
+pytest>=8.0
+# Optional for local CPU zero-VRAM inference & neural card text embeddings:
+# onnxruntime>=1.19
+# sentence-transformers>=3.0
