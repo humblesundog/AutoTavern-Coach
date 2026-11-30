@@ -29,7 +29,7 @@ from training.data.card_features import prepare_card_table
 from training.data.log_watcher import PowerLogWatcher, detect_default_log_paths
 from training.data.match_store import MatchStore
 from training.data.powerlog_parser import PowerLogParser, parse_power_log_file
-from training.eval.bench_eval import load_tavernbench_tasks
+from training.eval.bench_eval import evaluate_checkpoint_on_bench, load_tavernbench_tasks
 from training.models.checkpoint import current_engine_contract, load_checkpoint
 from training.rl.ppo_trainer import PPOTrainer
 
@@ -120,7 +120,7 @@ def get_status() -> dict[str, Any]:
         "cuda_available": torch.cuda.is_available(),
         "cuda_name": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None,
         "card_cache_ready": cache_valid,
-        "advisor_mode": "rl_hybrid" if advisor.model is not None else "engine_lookahead",
+        "advisor_mode": "rl_hybrid" if advisor.has_model else "engine_lookahead",
         "advisor_model": advisor.checkpoint_meta or None,
         "watcher_running": watcher.running if watcher else False,
         "watcher_path": str(watcher.log_path) if watcher else None,
@@ -469,11 +469,13 @@ def get_training_status() -> dict[str, Any]:
 def list_checkpoints() -> list[dict[str, Any]]:
     out = []
     if RUNS_DIR.is_dir():
-        for ckpt in sorted(RUNS_DIR.rglob("*.pt"), key=lambda p: p.stat().st_mtime, reverse=True):
+        candidates = list(RUNS_DIR.rglob("*.pt")) + list(RUNS_DIR.rglob("*.onnx"))
+        for ckpt in sorted(candidates, key=lambda p: p.stat().st_mtime, reverse=True):
             out.append(
                 {
                     "path": str(ckpt),
                     "rel_path": str(ckpt.relative_to(REPO_ROOT)),
+                    "format": ckpt.suffix.lstrip(".").lower(),
                     "size_mb": round(ckpt.stat().st_size / (1024 * 1024), 2),
                     "mtime": ckpt.stat().st_mtime,
                 }
@@ -483,6 +485,12 @@ def list_checkpoints() -> list[dict[str, Any]]:
 
 class LoadModelReq(BaseModel):
     checkpoint_path: str
+
+
+class EvalBenchReq(BaseModel):
+    checkpoint_path: str | None = None
+    max_tasks: int = 32
+    combat_sims: int = 64
 
 
 @app.post("/api/coach/load-model")
@@ -507,6 +515,19 @@ def api_export_onnx(req: LoadModelReq) -> dict[str, Any]:
         out = Path(req.checkpoint_path).with_suffix(".onnx")
         model.export_onnx(out)
         return {"exported": True, "onnx_path": str(out), "size_mb": round(out.stat().st_size / (1024 * 1024), 2)}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/train/eval-bench")
+def api_eval_bench(req: EvalBenchReq) -> dict[str, Any]:
+    try:
+        return evaluate_checkpoint_on_bench(
+            ckpt_path=req.checkpoint_path,
+            max_tasks=max(4, min(128, req.max_tasks)),
+            combat_sims=max(16, min(512, req.combat_sims)),
+            device="cpu",
+        )
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 

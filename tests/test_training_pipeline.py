@@ -26,6 +26,7 @@ from training.models.checkpoint import load_checkpoint, save_checkpoint
 from training.models.entity_transformer import EntityTransformer
 from training.rl.distill import distill_policy
 from training.rl.ppo_trainer import PPOTrainer
+from training.scripts.transfer_weights import transfer_checkpoint_weights
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SAMPLE_LOG = REPO_ROOT / "training" / "data" / "sample_power.log"
@@ -247,6 +248,12 @@ def test_backend_api_endpoints() -> None:
     assert r_quiz.status_code == 200
     assert len(r_quiz.json()) > 0
 
+    r_eval = client.post("/api/train/eval-bench", json={"checkpoint_path": None, "max_tasks": 4, "combat_sims": 32})
+    assert r_eval.status_code == 200
+    ev = r_eval.json()
+    assert ev["evaluated"] == 4
+    assert ev["advisor_mode"] == "engine_lookahead"
+
 
 def test_tavernbench_checkpoint_eval(tmp_path: Path) -> None:
     cfg = get_preset("smoke")
@@ -312,3 +319,77 @@ def test_powerlog_tag_order_and_non_magnetic_enchantment(tmp_path: Path) -> None
     assert m20.permanent_atk == 4
     assert m20.permanent_hp == 5
     assert m20.magnetic_attachments == []
+
+
+def test_coach_advisor_onnx_inference_and_gate_g2(tmp_path: Path) -> None:
+    cfg = get_preset("smoke")
+    layout = ObsLayout.from_engine()
+    card_table = prepare_card_table(cache_path=tmp_path / "cards.pt", text_encoder="hash", text_dim=128)
+    model = EntityTransformer(cfg.model, layout, card_table["static"], card_table["text_emb"])
+    onnx_path = tmp_path / "smoke_coach.onnx"
+    model.export_onnx(onnx_path)
+    assert onnx_path.is_file()
+    sidecar = onnx_path.with_suffix(".onnx.meta.json")
+    assert sidecar.is_file()
+
+    coach = CoachAdvisor(checkpoint_path=onnx_path)
+    assert coach.has_model is True
+    assert coach.checkpoint_meta["backend"] == "onnx_cpu"
+
+    g = taverngym.Game(seed=17)
+    rec = coach.recommend(g, seat=0, top_k=3, combat_sims=32)
+    assert rec["mode"] == "rl_hybrid"
+    assert len(rec["recommendations"]) >= 1
+    assert rec["recommendations"][0]["source"] == "rl_onnx_cpu"
+
+    # Evaluate ONNX directly on TavernBench
+    ev = evaluate_checkpoint_on_bench(onnx_path, max_tasks=4, combat_sims=32)
+    assert ev["advisor_mode"] == "rl_hybrid"
+    assert ev["evaluated"] == 4
+
+    # Gate G2 sidecar check: tampered or missing sidecar must raise RuntimeError
+    bad_meta = json.loads(sidecar.read_text(encoding="utf-8"))
+    bad_meta["contract"]["source_hash"] = "0000badhash0000"
+    sidecar.write_text(json.dumps(bad_meta), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="Gate G2"):
+        CoachAdvisor(checkpoint_path=onnx_path)
+    sidecar.unlink()
+    with pytest.raises(RuntimeError, match="Gate G2"):
+        CoachAdvisor(checkpoint_path=onnx_path)
+
+
+def test_cross_patch_weight_transfer(tmp_path: Path) -> None:
+    cfg = get_preset("smoke")
+    layout = ObsLayout.from_engine()
+    card_table = prepare_card_table(cache_path=tmp_path / "cards.pt", text_encoder="hash", text_dim=128)
+    model = EntityTransformer(cfg.model, layout, card_table["static"], card_table["text_emb"])
+    old_ckpt = tmp_path / "old_patch.pt"
+    save_checkpoint(old_ckpt, model, iteration=5)
+
+    # Simulate an older patch with different source_hash and fewer cards (shifted embedding table)
+    payload = torch.load(old_ckpt, map_location="cpu", weights_only=False)
+    payload["contract"]["source_hash"] = "oldpatch12345678"
+    payload["contract"]["game_version"] = "36.0.0.000000"
+    orig_emb = payload["model_state"]["card_enc.id_emb.weight"].clone()
+    orig_ids = list(payload["card_ids"])
+    # Swap index 1 and 2 in old patch and truncate last 10 rows
+    swapped_emb = orig_emb[:-10].clone()
+    swapped_emb[1] = orig_emb[2]
+    swapped_emb[2] = orig_emb[1]
+    swapped_ids = orig_ids[:-10]
+    swapped_ids[1], swapped_ids[2] = orig_ids[2], orig_ids[1]
+    payload["model_state"]["card_enc.id_emb.weight"] = swapped_emb
+    payload["card_ids"] = swapped_ids
+    torch.save(payload, old_ckpt)
+
+    migrated_ckpt = tmp_path / "migrated.pt"
+    report = transfer_checkpoint_weights(old_ckpt, migrated_ckpt, card_cache_path=tmp_path / "cards.pt")
+    assert report["alignment_mode"] == "card_id"
+    assert report["aligned_cards"] > 0
+    assert report["new_cards"] >= 10
+
+    loaded, _ = load_checkpoint(migrated_ckpt, device="cpu", strict_contract=True)
+    # CardID alignment must restore index 1 & 2 to match orig_emb[1] & orig_emb[2]
+    new_emb = loaded.state_dict()["card_enc.id_emb.weight"]
+    assert torch.allclose(new_emb[1], orig_emb[1])
+    assert torch.allclose(new_emb[2], orig_emb[2])

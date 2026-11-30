@@ -141,6 +141,8 @@ export default function App() {
   const [trainIters, setTrainIters] = useState(3)
   const [trainStatus, setTrainStatus] = useState<any>(null)
   const [checkpoints, setCheckpoints] = useState<any[]>([])
+  const [benchEval, setBenchEval] = useState<any>(null)
+  const [evaluatingBench, setEvaluatingBench] = useState(false)
 
   const notify = useCallback((msg: string) => {
     setToast(msg)
@@ -1357,20 +1359,40 @@ export default function App() {
               <div className="space-y-3.5 rounded-xl border border-neutral-200 bg-white p-5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="text-sm font-semibold text-neutral-900">
-                    模型权重管理（挂载教练 / 导出 ONNX）
+                    模型权重管理（挂载教练 / 导出 ONNX / TavernBench 评测）
                   </h2>
-                  {status?.advisor_mode === 'rl_hybrid' && (
+                  <div className="flex shrink-0 items-center gap-2">
                     <button
+                      disabled={evaluatingBench}
                       onClick={async () => {
-                        await api.unloadCoachModel()
-                        notify('已切回引擎算力模式')
-                        refreshCore()
+                        setEvaluatingBench(true)
+                        try {
+                          const res = await api.evalBench(null, 16, 64)
+                          setBenchEval(res)
+                          notify(`引擎基线 TavernBench 评测完成 (${(res.overall_accuracy * 100).toFixed(1)}%)`)
+                        } catch (e: any) {
+                          notify(e.message)
+                        } finally {
+                          setEvaluatingBench(false)
+                        }
                       }}
-                      className="h-8 shrink-0 whitespace-nowrap rounded-lg border border-neutral-200 bg-white px-3 text-xs font-medium text-neutral-700 hover:bg-neutral-50"
+                      className="h-8 whitespace-nowrap rounded-lg border border-neutral-200 bg-white px-3 text-xs font-medium text-neutral-700 hover:bg-neutral-50 disabled:opacity-40"
                     >
-                      卸载当前模型
+                      {evaluatingBench ? '评测中...' : '评测引擎基线'}
                     </button>
-                  )}
+                    {status?.advisor_mode === 'rl_hybrid' && (
+                      <button
+                        onClick={async () => {
+                          await api.unloadCoachModel()
+                          notify('已切回引擎算力模式')
+                          refreshCore()
+                        }}
+                        className="h-8 whitespace-nowrap rounded-lg border border-neutral-200 bg-white px-3 text-xs font-medium text-neutral-700 hover:bg-neutral-50"
+                      >
+                        卸载当前模型
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {checkpoints.length === 0 ? (
@@ -1379,46 +1401,106 @@ export default function App() {
                   </div>
                 ) : (
                   <div className="space-y-2">
-                    {checkpoints.map((ck) => (
-                      <div
-                        key={ck.path}
-                        className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-neutral-200 bg-neutral-50/50 px-3.5 py-2.5 text-xs"
-                      >
-                        <div className="min-w-0">
-                          <div className="truncate font-mono font-medium text-neutral-900">{ck.rel_path}</div>
-                          <div className="mt-0.5 text-[11px] text-neutral-500 tabular-nums">{ck.size_mb} MB</div>
+                    {checkpoints.map((ck) => {
+                      const isOnnx = ck.format === 'onnx' || String(ck.path).endsWith('.onnx')
+                      return (
+                        <div
+                          key={ck.path}
+                          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-neutral-200 bg-neutral-50/50 px-3.5 py-2.5 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="shrink-0 rounded border border-neutral-200 bg-white px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-neutral-700">
+                                {isOnnx ? 'ONNX' : 'PT'}
+                              </span>
+                              <span className="truncate font-mono font-medium text-neutral-900">
+                                {ck.rel_path}
+                              </span>
+                            </div>
+                            <div className="mt-0.5 text-[11px] text-neutral-500 tabular-nums">
+                              {ck.size_mb} MB{isOnnx ? ' · 0 显存 CPU 推理' : ''}
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 flex-wrap gap-2">
+                            <button
+                              onClick={async () => {
+                                try {
+                                  await api.loadCoachModel(ck.path)
+                                  notify(`已热加载到实时教练: ${ck.rel_path}`)
+                                  refreshCore()
+                                } catch (e: any) {
+                                  notify(e.message)
+                                }
+                              }}
+                              className="h-8 whitespace-nowrap rounded-lg bg-neutral-900 px-3 text-xs font-medium text-white hover:bg-neutral-800"
+                            >
+                              {isOnnx ? '挂载 ONNX' : '挂载模型'}
+                            </button>
+                            <button
+                              disabled={evaluatingBench}
+                              onClick={async () => {
+                                setEvaluatingBench(true)
+                                try {
+                                  const res = await api.evalBench(ck.path, 24, 64)
+                                  setBenchEval(res)
+                                  notify(`TavernBench 评测完成: ${(res.overall_accuracy * 100).toFixed(1)}%`)
+                                } catch (e: any) {
+                                  notify(e.message)
+                                } finally {
+                                  setEvaluatingBench(false)
+                                }
+                              }}
+                              className="h-8 whitespace-nowrap rounded-lg border border-neutral-200 bg-white px-3 text-xs font-medium text-neutral-700 hover:bg-neutral-50 disabled:opacity-40"
+                            >
+                              评测
+                            </button>
+                            {!isOnnx && (
+                              <button
+                                onClick={async () => {
+                                  try {
+                                    const res = await api.exportOnnx(ck.path)
+                                    notify(`已导出 ONNX (${res.size_mb} MB): ${res.onnx_path}`)
+                                    refreshCore()
+                                  } catch (e: any) {
+                                    notify(e.message)
+                                  }
+                                }}
+                                className="h-8 whitespace-nowrap rounded-lg border border-neutral-200 bg-white px-3 text-xs font-medium text-neutral-700 hover:bg-neutral-50"
+                              >
+                                导出 ONNX
+                              </button>
+                            )}
+                          </div>
                         </div>
-                        <div className="flex shrink-0 gap-2">
-                          <button
-                            onClick={async () => {
-                              try {
-                                await api.loadCoachModel(ck.path)
-                                notify(`已热加载到实时教练: ${ck.rel_path}`)
-                                refreshCore()
-                              } catch (e: any) {
-                                notify(e.message)
-                              }
-                            }}
-                            className="h-8 whitespace-nowrap rounded-lg bg-neutral-900 px-3 text-xs font-medium text-white hover:bg-neutral-800"
-                          >
-                            挂载模型
-                          </button>
-                          <button
-                            onClick={async () => {
-                              try {
-                                const res = await api.exportOnnx(ck.path)
-                                notify(`已导出 ONNX (${res.size_mb} MB): ${res.onnx_path}`)
-                              } catch (e: any) {
-                                notify(e.message)
-                              }
-                            }}
-                            className="h-8 whitespace-nowrap rounded-lg border border-neutral-200 bg-white px-3 text-xs font-medium text-neutral-700 hover:bg-neutral-50"
-                          >
-                            导出 ONNX
-                          </button>
+                      )
+                    })}
+                  </div>
+                )}
+
+                {benchEval && (
+                  <div className="rounded-xl border border-neutral-200 bg-neutral-50/70 p-4 text-xs">
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-neutral-900">
+                        TavernBench 评测结果（{benchEval.evaluated} 题 · {benchEval.advisor_mode}）
+                      </span>
+                      <span className="font-mono text-neutral-600 tabular-nums">
+                        总准确率 {(benchEval.overall_accuracy * 100).toFixed(1)}% · 中位延迟{' '}
+                        {benchEval.median_latency_ms} ms
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 tabular-nums">
+                      {Object.entries(benchEval.by_category || {}).map(([cat, st]: [string, any]) => (
+                        <div key={cat} className="rounded-lg border border-neutral-200 bg-white p-2.5">
+                          <div className="text-[11px] text-neutral-500">{cat}</div>
+                          <div className="mt-0.5 font-mono text-sm font-semibold text-neutral-900">
+                            {(st.accuracy * 100).toFixed(1)}%
+                          </div>
+                          <div className="mt-0.5 text-[10px] text-neutral-400">
+                            {st.n} 题 · {st.median_latency_ms} ms
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      ))}
+                    </div>
                   </div>
                 )}
               </div>

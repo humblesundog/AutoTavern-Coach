@@ -431,4 +431,25 @@ class EntityTransformer(nn.Module):
         )
         if was_training:
             self.train()
+        # Write Gate G2 sidecar contract metadata for ONNXRuntime verification
+        import json as _json
+        import taverngym as _tg
+
+        info = _tg.build_info()
+        meta = {
+            "contract": {
+                "source_hash": info["source_hash"],
+                "game_version": _tg.game_version(),
+                "server_rules_version": _tg.server_rules_version(),
+                "n_actions": _tg.N_ACTIONS,
+                "obs_floats": _tg.OBS_FLOATS,
+                "obs_cards": _tg.OBS_CARDS,
+                "n_cards": _tg.N_CARDS,
+            },
+            "params": self.count_parameters(),
+            "opset": opset,
+        }
+        out.with_suffix(out.suffix + ".meta.json").write_text(
+            _json.dumps(meta, indent=2), encoding="utf-8"
+        )
         return out

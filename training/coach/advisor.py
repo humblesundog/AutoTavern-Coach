@@ -20,7 +20,7 @@ import numpy as np
 import torch
 
 import taverngym
-from training.models.checkpoint import load_checkpoint
+from training.models.checkpoint import current_engine_contract, load_checkpoint
 from training.models.entity_transformer import EntityTransformer
 
 
@@ -128,16 +128,56 @@ class CoachAdvisor:
     def __init__(self, checkpoint_path: str | Path | None = None, device: str = "cpu"):
         self.device = torch.device(device)
         self.model: EntityTransformer | None = None
+        self.onnx_session: Any | None = None
         self.checkpoint_meta: dict[str, Any] = {}
         self.catalog = _catalog_by_id()
         if checkpoint_path and Path(checkpoint_path).is_file():
             self.load_model(checkpoint_path)
 
-    def load_model(self, checkpoint_path: str | Path) -> dict[str, Any]:
-        self.model, payload = load_checkpoint(checkpoint_path, device=self.device, strict_contract=True)
+    @property
+    def has_model(self) -> bool:
+        return self.model is not None or self.onnx_session is not None
+
+    def load_model(self, checkpoint_path: str | Path, strict_contract: bool = True) -> dict[str, Any]:
+        p = Path(checkpoint_path)
+        if p.suffix.lower() == ".onnx":
+            import onnxruntime as ort
+
+            sidecar = p.with_suffix(p.suffix + ".meta.json")
+            meta_payload: dict[str, Any] = {}
+            live_contract = current_engine_contract()
+            if sidecar.is_file():
+                meta_payload = json.loads(sidecar.read_text(encoding="utf-8"))
+                saved_contract = meta_payload.get("contract") or {}
+                if strict_contract and saved_contract.get("source_hash") != live_contract["source_hash"]:
+                    raise RuntimeError(
+                        "Gate G2 contract violation: ONNX model was exported from TavernGym "
+                        f"source_hash={saved_contract.get('source_hash')} (patch {saved_contract.get('game_version')}), "
+                        f"but current runtime is source_hash={live_contract['source_hash']} "
+                        f"(patch {live_contract['game_version']})."
+                    )
+            elif strict_contract:
+                raise RuntimeError(
+                    f"Gate G2 contract violation: missing ONNX sidecar metadata '{sidecar.name}'. "
+                    "Re-export the model with EntityTransformer.export_onnx() or pass strict_contract=False."
+                )
+            self.onnx_session = ort.InferenceSession(str(p), providers=["CPUExecutionProvider"])
+            self.model = None
+            self.checkpoint_meta = {
+                "path": str(p),
+                "backend": "onnx_cpu",
+                "iteration": meta_payload.get("iteration", 0),
+                "contract": meta_payload.get("contract", {}),
+                "params": meta_payload.get("params", 0),
+            }
+            return self.checkpoint_meta
+
+        self.model, payload = load_checkpoint(p, device=self.device, strict_contract=strict_contract)
         self.model.eval()
+        self.onnx_session = None
         self.checkpoint_meta = {
-            "path": str(checkpoint_path),
+            "path": str(p),
+            "backend": "pytorch",
             "iteration": payload.get("iteration", 0),
             "contract": payload.get("contract", {}),
             "params": self.model.count_parameters(),
@@ -146,7 +186,32 @@ class CoachAdvisor:
 
     def unload_model(self) -> None:
         self.model = None
+        self.onnx_session = None
         self.checkpoint_meta = {}
+
+    @torch.no_grad()
+    def infer(
+        self,
+        features: np.ndarray,
+        cards: np.ndarray,
+        mask: np.ndarray,
+    ) -> tuple[np.ndarray, float, np.ndarray]:
+        """Run single-state forward inference via active ONNX CPU session or PyTorch model."""
+        if self.onnx_session is not None:
+            feeds = {
+                "features": features.astype(np.float32, copy=False)[None, :],
+                "cards": cards.astype(np.int32, copy=False)[None, :],
+                "action_mask": mask.astype(bool, copy=False)[None, :],
+            }
+            logits, val, pl_logits = self.onnx_session.run(None, feeds)
+            return logits[0], float(val[0]), pl_logits[0]
+        if self.model is not None:
+            f_t = torch.from_numpy(features.copy()).unsqueeze(0).to(self.device)
+            c_t = torch.from_numpy(cards.copy()).unsqueeze(0).to(self.device)
+            m_t = torch.from_numpy(mask.copy()).unsqueeze(0).to(self.device)
+            logits, val, pl_logits = self.model(f_t, c_t, m_t)
+            return logits[0].cpu().numpy(), float(val[0].item()), pl_logits[0].cpu().numpy()
+        raise RuntimeError("No RL model loaded in CoachAdvisor")
 
     def combat_odds(self, g: taverngym.Game, seat: int = 0, opp_seat: int | None = None, sims: int = 512) -> dict[str, Any]:
         v = json.loads(g.view(seat))
@@ -336,17 +401,22 @@ class CoachAdvisor:
         legal_indices = np.flatnonzero(mask)
         odds = self.combat_odds(g, seat=seat, sims=combat_sims)
 
-        # Mode A: RL Policy + Value + Placement model loaded
-        if self.model is not None and legal_indices.size > 0:
+        # Mode A: RL Policy + Value + Placement model loaded (PyTorch or zero-VRAM ONNX CPU)
+        if self.has_model and legal_indices.size > 0:
             f_b, c_b = g.observe(seat)
-            f_t = torch.from_numpy(np.frombuffer(f_b, dtype="<f4").copy()).unsqueeze(0).to(self.device)
-            c_t = torch.from_numpy(np.frombuffer(c_b, dtype="<i4").copy()).unsqueeze(0).to(self.device)
-            m_t = torch.from_numpy(mask.copy()).unsqueeze(0).to(self.device)
-            logits, val, pl_logits = self.model(f_t, c_t, m_t)
-            probs = torch.softmax(logits[0], dim=-1).cpu().numpy()
-            pl_probs = torch.softmax(pl_logits[0], dim=-1).cpu().numpy()
+            f_np = np.frombuffer(f_b, dtype="<f4").copy()
+            c_np = np.frombuffer(c_b, dtype="<i4").copy()
+            logits_np, val_f, pl_np = self.infer(f_np, c_np, mask)
+            # Numerically stable softmax in NumPy
+            l_shift = logits_np - np.max(logits_np)
+            probs = np.exp(l_shift)
+            probs /= np.sum(probs)
+            p_shift = pl_np - np.max(pl_np)
+            pl_probs = np.exp(p_shift)
+            pl_probs /= np.sum(pl_probs)
             exp_place = float(np.sum(pl_probs * np.arange(1, 9)))
 
+            backend_src = "rl_onnx_cpu" if self.onnx_session is not None else "rl_18m"
             order = legal_indices[np.argsort(-probs[legal_indices])][:top_k]
             recs = []
             for a in order:
@@ -357,7 +427,7 @@ class CoachAdvisor:
                         "action_name": taverngym.action_name(a_int),
                         "label_zh": self._describe_action_zh(a_int, v),
                         "prob": round(float(probs[a_int]), 4),
-                        "source": "rl_18m",
+                        "source": backend_src,
                     }
                 )
             return {
@@ -366,7 +436,7 @@ class CoachAdvisor:
                 "expected_placement": round(exp_place, 2),
                 "first_prob": round(float(pl_probs[0]), 4),
                 "top4_prob": round(float(pl_probs[:4].sum()), 4),
-                "state_value": round(float(val[0].item()), 4),
+                "state_value": round(val_f, 4),
                 "combat_odds": odds,
                 "recommendations": recs,
                 "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),

@@ -184,16 +184,13 @@ def _solve_bench_task(
         action_map = {int(k): v for k, v in state_rec["map"].items()}
         if not action_map:
             return None
-        if advisor.model is not None:
+        if advisor.has_model:
             f_b, c_b = g.observe(seat)
             m_b = g.legal_mask(seat)
             mask = np.frombuffer(m_b, dtype=np.uint8).astype(bool)
-            f_t = torch.from_numpy(np.frombuffer(f_b, dtype="<f4").copy()).unsqueeze(0).to(advisor.device)
-            c_t = torch.from_numpy(np.frombuffer(c_b, dtype="<i4").copy()).unsqueeze(0).to(advisor.device)
-            m_t = torch.from_numpy(mask.copy()).unsqueeze(0).to(advisor.device)
-            with torch.no_grad():
-                logits, _, _ = advisor.model(f_t, c_t, m_t)
-                scores = logits[0].cpu().numpy()
+            f_np = np.frombuffer(f_b, dtype="<f4").copy()
+            c_np = np.frombuffer(c_b, dtype="<i4").copy()
+            scores, _, _ = advisor.infer(f_np, c_np, mask)
             best_act = max(action_map.keys(), key=lambda a: float(scores[a]) if a < len(scores) else -1e9)
             return {"answer": action_map[best_act]}
 
@@ -234,7 +231,7 @@ def evaluate_checkpoint_on_bench(
     if not (prompts_file.is_file() and labels_file.is_file() and states_file.is_file()):
         return {
             "checkpoint": str(ckpt_path) if ckpt_path else None,
-            "advisor_mode": "rl_hybrid" if advisor.model is not None else "engine_lookahead",
+            "advisor_mode": "rl_hybrid" if advisor.has_model else "engine_lookahead",
             "bench_dir": str(bdir),
             "evaluated": 0,
             "overall_accuracy": 0.0,
@@ -305,7 +302,7 @@ def evaluate_checkpoint_on_bench(
 
     return {
         "checkpoint": str(ckpt_path) if ckpt_path else None,
-        "advisor_mode": "rl_hybrid" if advisor.model is not None else "engine_lookahead",
+        "advisor_mode": "rl_hybrid" if advisor.has_model else "engine_lookahead",
         "bench_dir": str(bdir),
         "evaluated": total,
         "overall_accuracy": round(all_correct / max(total, 1), 4),

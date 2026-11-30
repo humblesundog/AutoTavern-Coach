@@ -105,6 +105,12 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ checkpoint_path }),
     }),
+  evalBench: (checkpoint_path: string | null, max_tasks = 24, combat_sims = 64) =>
+    req<any>('/api/train/eval-bench', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ checkpoint_path, max_tasks, combat_sims }),
+    }),
 
   matches: (patch?: string) =>
     req<any[]>(patch ? `/api/log/matches?patch_version=${encodeURIComponent(patch)}` : '/api/log/matches'),

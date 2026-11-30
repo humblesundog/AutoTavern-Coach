@@ -31,10 +31,11 @@ Base URL (local): `http://localhost:8765`
 - `POST /api/train/start` `{ preset, iterations, run_name?, resume? }`
 - `POST /api/train/stop`
 - `GET /api/train/status`
-- `GET /api/train/checkpoints`
-- `POST /api/coach/load-model` `{ checkpoint_path }`
+- `GET /api/train/checkpoints` → Lists `.pt` and `.onnx` models under `runs/` with `{ path, rel_path, format, size_mb, mtime }`
+- `POST /api/coach/load-model` `{ checkpoint_path }` → Supports `.pt` (PyTorch) and `.onnx` (zero-VRAM CPU ONNX Runtime, Gate G2 verified)
 - `POST /api/coach/unload-model`
 - `POST /api/train/export-onnx` `{ checkpoint_path }`
+- `POST /api/train/eval-bench` `{ checkpoint_path?, max_tasks?, combat_sims? }` → Runs `TavernBench` scoring across combat/positioning/selection/strategy and returns per-category accuracy & median latency (ms)
 
 ## WebSocket Stream
 - `WS /ws/live` → Server pushes JSON events:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import time
 from dataclasses import asdict
@@ -29,6 +30,16 @@ def current_engine_contract() -> dict[str, Any]:
     }
 
 
+def current_card_ids() -> list[str]:
+    """Return length-N_CARDS CardID lookup table (index 0 = empty, index cid+1 = CardID)."""
+    ids = [""] * taverngym.N_CARDS
+    for c in json.loads(taverngym.catalog_json()):
+        idx = int(c["cid"]) + 1
+        if 0 < idx < len(ids):
+            ids[idx] = str(c.get("id", ""))
+    return ids
+
+
 def save_checkpoint(
     path: str | Path,
     model: EntityTransformer,
@@ -46,6 +57,7 @@ def save_checkpoint(
 
     payload = {
         "contract": current_engine_contract(),
+        "card_ids": current_card_ids(),
         "model_config": asdict(model.cfg),
         "train_config": train_cfg.to_dict() if train_cfg is not None else None,
         "iteration": int(iteration),
