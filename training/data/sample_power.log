@@ -1,5 +1,6 @@
 D 19:01:00.001 GameState.DebugPrintPower() - CREATE_GAME
 D 19:01:00.002 GameState.DebugPrintPower() -     tag=TURN value=1
+D 19:01:00.002 GameState.DebugPrintPower() -     tag=BACON_AVAILABLE_RACES value=MECH,BEAST,DRAGON,MURLOC,UNDEAD
 D 19:01:00.003 GameState.DebugPrintPower() -     Player EntityID=2 PlayerID=1 GameAccountId=[hi=1 lo=1]
 D 19:01:00.004 GameState.DebugPrintPower() -         tag=LOCAL_PLAYER value=1
 D 19:01:00.005 GameState.DebugPrintPower() -         tag=PLAYER_TECH_LEVEL value=1
@@ -15,6 +16,11 @@ D 19:01:00.021 GameState.DebugPrintPower() -     tag=CARDTYPE value=HERO
 D 19:01:00.022 GameState.DebugPrintPower() -     tag=ZONE value=PLAY
 D 19:01:00.023 GameState.DebugPrintPower() -     tag=CONTROLLER value=1
 D 19:01:00.024 GameState.DebugPrintPower() -     tag=HEALTH value=60
+D 19:01:00.024 GameState.DebugPrintPower() - FULL_ENTITY - Creating ID=15 CardID=TB_BaconShop_HP_035
+D 19:01:00.024 GameState.DebugPrintPower() -     tag=CARDTYPE value=HERO_POWER
+D 19:01:00.024 GameState.DebugPrintPower() -     tag=ZONE value=PLAY
+D 19:01:00.024 GameState.DebugPrintPower() -     tag=CONTROLLER value=1
+D 19:01:00.024 GameState.DebugPrintPower() -     tag=EXHAUSTED value=0
 D 19:01:00.025 GameState.DebugPrintPower() - FULL_ENTITY - Creating ID=11 CardID=TB_BaconShop_HERO_11
 D 19:01:00.026 GameState.DebugPrintPower() -     tag=CARDTYPE value=HERO
 D 19:01:00.027 GameState.DebugPrintPower() -     tag=ZONE value=PLAY
@@ -82,6 +88,14 @@ D 19:05:00.011 GameState.DebugPrintPower() - TAG_CHANGE Entity=2 tag=RESOURCES v
 D 19:05:00.012 GameState.DebugPrintPower() - TAG_CHANGE Entity=3 tag=PLAYER_TECH_LEVEL value=5
 D 19:05:00.020 GameState.DebugPrintPower() - TAG_CHANGE Entity=40 tag=ATK value=24
 D 19:05:00.021 GameState.DebugPrintPower() - TAG_CHANGE Entity=40 tag=HEALTH value=18
+D 19:05:00.022 GameState.DebugPrintPower() - FULL_ENTITY - Creating ID=60 CardID=BG26_148e
+D 19:05:00.022 GameState.DebugPrintPower() -     tag=CARDTYPE value=ENCHANTMENT
+D 19:05:00.022 GameState.DebugPrintPower() -     tag=ZONE value=PLAY
+D 19:05:00.022 GameState.DebugPrintPower() -     tag=CONTROLLER value=1
+D 19:05:00.022 GameState.DebugPrintPower() -     tag=ATTACHED value=40
+D 19:05:00.022 GameState.DebugPrintPower() -     tag=MAGNETIC value=1
+D 19:05:00.023 GameState.DebugPrintPower() - TAG_CHANGE Entity=15 tag=EXHAUSTED value=1
+D 19:05:00.023 GameState.DebugPrintPower() - TAG_CHANGE Entity=15 tag=BACON_HERO_POWER_ACTIVATED value=2
 D 19:05:00.030 GameState.DebugPrintPower() - FULL_ENTITY - Creating ID=50 CardID=BGS_119
 D 19:05:00.031 GameState.DebugPrintPower() -     tag=CARDTYPE value=MINION
 D 19:05:00.032 GameState.DebugPrintPower() -     tag=ZONE value=PLAY
@@ -94,4 +108,12 @@ D 19:05:00.038 GameState.DebugPrintPower() -     tag=ZONE_POSITION value=3
 D 19:05:00.050 GameState.DebugPrintPower() - TAG_CHANGE Entity=41 tag=ATK value=32
 D 19:05:00.051 GameState.DebugPrintPower() - TAG_CHANGE Entity=41 tag=HEALTH value=26
 D 19:05:00.060 GameState.DebugPrintPower() - TAG_CHANGE Entity=2 tag=PLAYER_LEADERBOARD_PLACE value=2
+D 19:05:02.000 GameState.DebugPrintPower() - TAG_CHANGE Entity=GameEntity tag=STEP value=MAIN_COMBAT
+D 19:05:02.010 GameState.DebugPrintPower() - FULL_ENTITY - Creating ID=61 CardID=BG20_100e_COMBAT
+D 19:05:02.010 GameState.DebugPrintPower() -     tag=CARDTYPE value=ENCHANTMENT
+D 19:05:02.010 GameState.DebugPrintPower() -     tag=ZONE value=PLAY
+D 19:05:02.010 GameState.DebugPrintPower() -     tag=CONTROLLER value=1
+D 19:05:02.010 GameState.DebugPrintPower() -     tag=ATTACHED value=40
+D 19:05:02.010 GameState.DebugPrintPower() -     tag=COMBAT_ONLY value=1
+D 19:05:02.015 GameState.DebugPrintPower() - TAG_CHANGE Entity=40 tag=ATK value=30
 D 19:05:05.000 GameState.DebugPrintPower() - TAG_CHANGE Entity=GameEntity tag=STATE value=COMPLETE

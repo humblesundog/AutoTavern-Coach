@@ -21,6 +21,7 @@ from training.data.match_store import MatchStore
 from training.data.obs_parser import ObsLayout
 from training.data.powerlog_parser import parse_power_log_file
 from training.eval.arena import evaluate_vs_bots
+from training.eval.bench_eval import evaluate_checkpoint_on_bench
 from training.models.checkpoint import load_checkpoint, save_checkpoint
 from training.models.entity_transformer import EntityTransformer
 from training.rl.distill import distill_policy
@@ -117,6 +118,18 @@ def test_powerlog_store_and_coach_advisor(tmp_path: Path) -> None:
     matches = parse_power_log_file(SAMPLE_LOG, patch_version="37.0.2", mmr_estimate=8500)
     assert len(matches) == 1
     assert len(matches[0].turns) >= 2
+    assert matches[0].lobby_races == ["MECH", "BEAST", "DRAGON", "MURLOC", "UNDEAD"]
+
+    last_turn = matches[0].turns[-1]
+    assert last_turn.hero_power_card_id == "TB_BaconShop_HP_035"
+    assert last_turn.hero_power_exhausted is True
+    assert last_turn.hero_power_activations >= 2
+    m40 = next(m for m in last_turn.board if m.entity_id == 40)
+    assert "BG26_148e" in m40.magnetic_attachments
+    assert "BG20_100e_COMBAT" in m40.temp_enchantments
+    assert m40.atk == 30
+    assert m40.permanent_atk == 24
+    assert m40.permanent_hp == 18
 
     db = MatchStore(tmp_path / "test.db")
     info = db.ingest_match(matches[0])
@@ -233,3 +246,69 @@ def test_backend_api_endpoints() -> None:
     r_quiz = client.get("/api/quiz/tasks?limit=5")
     assert r_quiz.status_code == 200
     assert len(r_quiz.json()) > 0
+
+
+def test_tavernbench_checkpoint_eval(tmp_path: Path) -> None:
+    cfg = get_preset("smoke")
+    layout = ObsLayout.from_engine()
+    card_table = prepare_card_table(cache_path=tmp_path / "cards.pt", text_encoder="hash", text_dim=128)
+    model = EntityTransformer(cfg.model, layout, card_table["static"], card_table["text_emb"])
+    ckpt_path = tmp_path / "smoke_bench.pt"
+    save_checkpoint(ckpt_path, model, iteration=1)
+
+    with pytest.raises(FileNotFoundError):
+        evaluate_checkpoint_on_bench(tmp_path / "does_not_exist.pt", max_tasks=4)
+
+    summary = evaluate_checkpoint_on_bench(ckpt_path, max_tasks=12, combat_sims=32, device="cpu")
+    assert summary["advisor_mode"] == "rl_hybrid"
+    assert summary["evaluated"] == 12
+    assert 0.0 <= summary["overall_accuracy"] <= 1.0
+    assert summary["median_latency_ms"] >= 0.0
+    assert "combat" in summary["by_category"]
+    assert "positioning" in summary["by_category"]
+    for cat_stats in summary["by_category"].values():
+        assert cat_stats["n"] >= 1
+        assert 0.0 <= cat_stats["accuracy"] <= 1.0
+        assert cat_stats["median_latency_ms"] >= 0.0
+
+
+def test_powerlog_tag_order_and_non_magnetic_enchantment(tmp_path: Path) -> None:
+    log = tmp_path / "enum_order.log"
+    log.write_text(
+        "\n".join(
+            [
+                "D 19:01:00.001 GameState.DebugPrintPower() - CREATE_GAME",
+                "D 19:01:00.002 GameState.DebugPrintPower() -     tag=TURN value=1",
+                "D 19:01:00.002 GameState.DebugPrintPower() -     tag=BACON_AVAILABLE_RACES value=0,INVALID,MECH,NONE,BEAST",
+                "D 19:01:00.003 GameState.DebugPrintPower() -     Player EntityID=2 PlayerID=1 GameAccountId=[hi=1 lo=1]",
+                "D 19:01:00.004 GameState.DebugPrintPower() -         tag=LOCAL_PLAYER value=1",
+                # Real Hearthstone GameTag enum order: HEALTH(45), ATK(47) before CARDTYPE(202)
+                "D 19:01:00.020 GameState.DebugPrintPower() - FULL_ENTITY - Creating ID=20 CardID=BG20_100",
+                "D 19:01:00.021 GameState.DebugPrintPower() -     tag=HEALTH value=5",
+                "D 19:01:00.022 GameState.DebugPrintPower() -     tag=ATK value=4",
+                "D 19:01:00.023 GameState.DebugPrintPower() -     tag=ZONE value=PLAY",
+                "D 19:01:00.024 GameState.DebugPrintPower() -     tag=CONTROLLER value=1",
+                "D 19:01:00.025 GameState.DebugPrintPower() -     tag=CARDTYPE value=MINION",
+                # Ordinary permanent buff (Blood Gem), NOT magnetic
+                "D 19:01:00.030 GameState.DebugPrintPower() - FULL_ENTITY - Creating ID=60 CardID=BG20_GEMe",
+                "D 19:01:00.031 GameState.DebugPrintPower() -     tag=CARDTYPE value=ENCHANTMENT",
+                "D 19:01:00.032 GameState.DebugPrintPower() -     tag=ZONE value=PLAY",
+                "D 19:01:00.033 GameState.DebugPrintPower() -     tag=CONTROLLER value=1",
+                "D 19:01:00.034 GameState.DebugPrintPower() -     tag=ATTACHED value=20",
+                # Enter combat and apply temporary +10 ATK buff
+                "D 19:01:10.000 GameState.DebugPrintPower() - TAG_CHANGE Entity=GameEntity tag=STEP value=MAIN_COMBAT",
+                "D 19:01:10.010 GameState.DebugPrintPower() - TAG_CHANGE Entity=20 tag=ATK value=14",
+                "D 19:01:15.000 GameState.DebugPrintPower() - TAG_CHANGE Entity=GameEntity tag=STATE value=COMPLETE",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    matches = parse_power_log_file(log)
+    assert len(matches) == 1
+    assert matches[0].lobby_races == ["MECH", "BEAST"]
+    combat_snap = matches[0].turns[-1]
+    m20 = next(m for m in combat_snap.board if m.entity_id == 20)
+    assert m20.atk == 14
+    assert m20.permanent_atk == 4
+    assert m20.permanent_hp == 5
+    assert m20.magnetic_attachments == []

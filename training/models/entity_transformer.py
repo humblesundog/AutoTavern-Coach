@@ -368,7 +368,7 @@ class EntityTransformer(nn.Module):
         mask_bool = action_mask.bool()
         # Guard against rare all-False edge cases (e.g. non-ready padded slots)
         any_legal = mask_bool.any(dim=-1, keepdim=True)
-        safe_mask = torch.where(any_legal, mask_bool, torch.ones_like(mask_bool))
+        safe_mask = mask_bool | (~any_legal)
         masked_logits = logits_fp32.masked_fill(~safe_mask, MASK_NEG_INF)
 
         value = self.value_head(h_global).squeeze(-1).float()

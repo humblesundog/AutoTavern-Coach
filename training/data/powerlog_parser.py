@@ -48,6 +48,44 @@ KEYWORD_TAGS = (
 )
 
 
+RACE_ID_MAP = {
+    "14": "MURLOC",
+    "15": "DEMON",
+    "17": "MECH",
+    "18": "ELEMENTAL",
+    "20": "BEAST",
+    "23": "PIRATE",
+    "24": "DRAGON",
+    "26": "ALL",
+    "43": "QUILBOAR",
+    "92": "NAGA",
+    "11": "UNDEAD",
+}
+
+
+def _parse_lobby_races(tags: dict[str, str]) -> list[str]:
+    ignore = {"", "0", "INVALID", "NONE"}
+    races: list[str] = []
+    raw = tags.get("BACON_AVAILABLE_RACES", "").strip()
+    if raw:
+        for tok in re.split(r"[,;|/\s]+", raw):
+            t = tok.strip().upper()
+            if t in ignore:
+                continue
+            mapped = RACE_ID_MAP.get(t, t)
+            if mapped not in races:
+                races.append(mapped)
+    for k, v in sorted(tags.items()):
+        if k.startswith("BACON_AVAILABLE_RACE_") and v.strip():
+            t = v.strip().upper()
+            if t in ignore:
+                continue
+            mapped = RACE_ID_MAP.get(t, t)
+            if mapped not in races:
+                races.append(mapped)
+    return races
+
+
 @dataclass
 class MinionSnapshot:
     entity_id: int
@@ -58,6 +96,10 @@ class MinionSnapshot:
     tier: int = 1
     zone_pos: int = 0
     keywords: list[str] = field(default_factory=list)
+    permanent_atk: int | None = None
+    permanent_hp: int | None = None
+    magnetic_attachments: list[str] = field(default_factory=list)
+    temp_enchantments: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -84,6 +126,9 @@ class TurnSnapshot:
     hand: list[MinionSnapshot] = field(default_factory=list)
     shop: list[MinionSnapshot] = field(default_factory=list)
     trinkets: list[str] = field(default_factory=list)
+    hero_power_card_id: str = ""
+    hero_power_exhausted: bool = False
+    hero_power_activations: int = 0
     next_opponent_id: int = 0
     opponents: list[OpponentSnapshot] = field(default_factory=list)
 
@@ -143,6 +188,9 @@ class PowerLogParser:
         self._turns: list[TurnSnapshot] = []
         self._raw_hash = hashlib.sha1()
         self._combat_opponent_pid = 0
+        self._permanent_stats: dict[int, tuple[int, int]] = {}
+        self._entity_created_phase: dict[int, str] = {}
+        self._hero_power_activations = 0
 
     def feed_lines(self, lines: Iterable[str]) -> list[ParsedMatch]:
         """Feed log lines incrementally; returns any newly completed matches."""
@@ -213,7 +261,10 @@ class PowerLogParser:
         if fm:
             eid = int(fm.group("id1") or fm.group("id2"))
             cid = fm.group("card") or ""
+            is_new = eid not in self._entities
             ent = self._entities.setdefault(eid, {"id": eid, "card_id": cid, "tags": {}})
+            if is_new:
+                self._entity_created_phase[eid] = self._phase
             if cid:
                 ent["card_id"] = cid
             self._current_entity_id = eid
@@ -240,6 +291,7 @@ class PowerLogParser:
             return
 
     def _apply_tag(self, ent: dict, tag: str, val: str) -> None:
+        prev_val = ent["tags"].get(tag)
         ent["tags"][tag] = val
         eid = ent["id"]
 
@@ -252,6 +304,13 @@ class PowerLogParser:
                 self._phase = "recruit"
         elif eid == 1 and tag == "STEP":
             if val in ("MAIN_COMBAT", "COMBAT"):
+                # Snapshot all minions' pre-combat permanent stats before transitioning to combat
+                for meid, ment in self._entities.items():
+                    mtags = ment["tags"]
+                    if mtags.get("CARDTYPE") == "MINION":
+                        matk = _to_int(mtags.get("ATK", "0"))
+                        mhp = max(0, _to_int(mtags.get("HEALTH", "0")) - _to_int(mtags.get("DAMAGE", "0")))
+                        self._permanent_stats[meid] = (matk, mhp)
                 if self._turn > 0:
                     self._capture_snapshot()
                 self._phase = "combat"
@@ -267,19 +326,48 @@ class PowerLogParser:
         elif tag == "NEXT_OPPONENT_PLAYER_ID":
             if self._player_eid_to_pid.get(eid) == self._local_pid:
                 self._combat_opponent_pid = _to_int(val, 0)
+        elif tag == "BACON_HERO_POWER_ACTIVATED":
+            ctrl = _to_int(ent["tags"].get("CONTROLLER", "0"))
+            if ctrl == self._local_pid or self._player_eid_to_pid.get(eid) == self._local_pid:
+                self._hero_power_activations = max(self._hero_power_activations, _to_int(val, 0))
+        elif tag == "EXHAUSTED" and val == "1" and prev_val != "1":
+            if (
+                ent["tags"].get("CARDTYPE") == "HERO_POWER"
+                and _to_int(ent["tags"].get("CONTROLLER", "0")) == self._local_pid
+            ):
+                self._hero_power_activations += 1
 
-    def _entity_to_minion(self, ent: dict) -> MinionSnapshot:
+        if self._phase == "recruit" and tag in ("ATK", "HEALTH", "DAMAGE", "CARDTYPE"):
+            if ent["tags"].get("CARDTYPE") == "MINION":
+                atk = _to_int(ent["tags"].get("ATK", "0"))
+                hp = max(0, _to_int(ent["tags"].get("HEALTH", "0")) - _to_int(ent["tags"].get("DAMAGE", "0")))
+                self._permanent_stats[eid] = (atk, hp)
+
+    def _entity_to_minion(
+        self,
+        ent: dict,
+        magnetic_map: dict[int, list[str]] | None = None,
+        temp_ench_map: dict[int, list[str]] | None = None,
+    ) -> MinionSnapshot:
         tags = ent["tags"]
+        eid = ent["id"]
         kws = [k for k in KEYWORD_TAGS if tags.get(k) == "1"]
+        atk = _to_int(tags.get("ATK", "0"))
+        hp = max(0, _to_int(tags.get("HEALTH", "0")) - _to_int(tags.get("DAMAGE", "0")))
+        perm_atk, perm_hp = self._permanent_stats.get(eid, (atk, hp))
         return MinionSnapshot(
-            entity_id=ent["id"],
+            entity_id=eid,
             card_id=ent["card_id"] or tags.get("CARD_ID", ""),
-            atk=_to_int(tags.get("ATK", "0")),
-            hp=max(0, _to_int(tags.get("HEALTH", "0")) - _to_int(tags.get("DAMAGE", "0"))),
+            atk=atk,
+            hp=hp,
             golden=tags.get("PREMIUM") == "1" or ent["card_id"].endswith("_G"),
             tier=max(1, _to_int(tags.get("TECH_LEVEL", "1"), 1)),
             zone_pos=_to_int(tags.get("ZONE_POSITION", "0")),
             keywords=kws,
+            permanent_atk=perm_atk,
+            permanent_hp=perm_hp,
+            magnetic_attachments=list((magnetic_map or {}).get(eid, [])),
+            temp_enchantments=list((temp_ench_map or {}).get(eid, [])),
         )
 
     def _build_snapshot(self) -> TurnSnapshot:
@@ -293,6 +381,38 @@ class PowerLogParser:
         trinkets: list[str] = []
         opp_boards: dict[int, list[MinionSnapshot]] = {}
         hero_by_pid: dict[int, dict] = {}
+        hero_power_ent: dict | None = None
+        magnetic_map: dict[int, list[str]] = {}
+        temp_ench_map: dict[int, list[str]] = {}
+
+        # First pass: collect ATTACHED enchantments (magnetic vs temporary combat) & local hero power
+        for ent in self._entities.values():
+            tags = ent["tags"]
+            ctype = tags.get("CARDTYPE", "")
+            zone = tags.get("ZONE", "")
+            ctrl = _to_int(tags.get("CONTROLLER", "0"))
+            cid = ent["card_id"] or tags.get("CARD_ID", "")
+
+            if ctype == "HERO_POWER" and zone == "PLAY" and ctrl == local_pid:
+                hero_power_ent = ent
+            attached_to = _to_int(tags.get("ATTACHED", "0"))
+            if attached_to > 0 and zone in ("PLAY", ""):
+                is_temp = (
+                    tags.get("COMBAT_ONLY") == "1"
+                    or tags.get("ONE_TURN_EFFECT") == "1"
+                    or self._entity_created_phase.get(ent["id"]) == "combat"
+                )
+                is_mag = (
+                    tags.get("MAGNETIC") == "1"
+                    or tags.get("BACON_MAGNETIC_ATTACHMENT") == "1"
+                    or "MAGNET" in cid.upper()
+                )
+                if is_temp:
+                    if cid and self._phase == "combat":
+                        temp_ench_map.setdefault(attached_to, []).append(cid)
+                elif is_mag:
+                    if cid:
+                        magnetic_map.setdefault(attached_to, []).append(cid)
 
         for ent in self._entities.values():
             tags = ent["tags"]
@@ -308,17 +428,17 @@ class PowerLogParser:
                     trinkets.append(cid)
             elif ctype in ("MINION", "BATTLEGROUND_SPELL", "SPELL"):
                 if zone == "PLAY" and ctrl == local_pid:
-                    board.append(self._entity_to_minion(ent))
+                    board.append(self._entity_to_minion(ent, magnetic_map, temp_ench_map))
                 elif zone == "HAND" and ctrl == local_pid:
-                    hand.append(self._entity_to_minion(ent))
+                    hand.append(self._entity_to_minion(ent, magnetic_map, temp_ench_map))
                 elif zone == "PLAY" and ctrl != local_pid and ctrl > 0:
                     # Distinguish tavern shop (Bob/BaconShop controller=0 or shop tag) vs opponent board
                     if tags.get("IS_SHOP_OFFER") == "1" or ctrl == 99:
-                        shop.append(self._entity_to_minion(ent))
+                        shop.append(self._entity_to_minion(ent, magnetic_map, temp_ench_map))
                     else:
-                        opp_boards.setdefault(ctrl, []).append(self._entity_to_minion(ent))
+                        opp_boards.setdefault(ctrl, []).append(self._entity_to_minion(ent, magnetic_map, temp_ench_map))
                 elif zone == "TAVERN" or (zone == "PLAY" and tags.get("IS_SHOP_OFFER") == "1"):
-                    shop.append(self._entity_to_minion(ent))
+                    shop.append(self._entity_to_minion(ent, magnetic_map, temp_ench_map))
 
         board.sort(key=lambda m: (m.zone_pos, m.entity_id))
         hand.sort(key=lambda m: (m.zone_pos, m.entity_id))
@@ -349,6 +469,15 @@ class PowerLogParser:
                 )
             )
 
+        hp_tags = hero_power_ent.get("tags", {}) if hero_power_ent else {}
+        hp_card_id = hero_power_ent.get("card_id", "") if hero_power_ent else ""
+        hp_exhausted = hp_tags.get("EXHAUSTED") == "1"
+        hp_activations = max(
+            self._hero_power_activations,
+            _to_int(hp_tags.get("BACON_HERO_POWER_ACTIVATED", "0")),
+            _to_int(local_ptags.get("BACON_HERO_POWER_ACTIVATED", "0")),
+        )
+
         return TurnSnapshot(
             turn=max(1, self._turn),
             phase=self._phase,
@@ -362,6 +491,9 @@ class PowerLogParser:
             hand=hand,
             shop=shop,
             trinkets=trinkets,
+            hero_power_card_id=hp_card_id,
+            hero_power_exhausted=hp_exhausted,
+            hero_power_activations=hp_activations,
             next_opponent_id=self._combat_opponent_pid,
             opponents=opponents,
         )
@@ -382,6 +514,8 @@ class PowerLogParser:
         placement = _to_int(ptags.get("PLAYER_LEADERBOARD_PLACE", "0"))
         local_hero = self._turns[-1].hero_card_id if self._turns else ""
         match_id = self._raw_hash.hexdigest()[:16]
+        game_tags = self._entities.get(1, {}).get("tags", {})
+        lobby_races = _parse_lobby_races(game_tags)
         self.matches.append(
             ParsedMatch(
                 match_id=match_id,
@@ -390,7 +524,7 @@ class PowerLogParser:
                 local_player_id=self._local_pid,
                 local_hero=local_hero,
                 final_placement=placement,
-                lobby_races=[],
+                lobby_races=lobby_races,
                 turns=list(self._turns),
             )
         )

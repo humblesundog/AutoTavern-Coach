@@ -93,7 +93,18 @@ function MiniLineChart({
 
 export default function App() {
   const [tab, setTab] = useState<Tab>('live')
-  const [compactOverlay, setCompactOverlay] = useState(false)
+  const [compactOverlay, setCompactOverlay] = useState(
+    () => new URLSearchParams(window.location.search).get('overlay') === '1',
+  )
+  useEffect(() => {
+    const prev = document.body.style.background
+    if (compactOverlay) {
+      document.body.style.background = 'transparent'
+    }
+    return () => {
+      document.body.style.background = prev
+    }
+  }, [compactOverlay])
   const [status, setStatus] = useState<SystemStatus | null>(null)
   const [toast, setToast] = useState<string>('')
 
@@ -273,35 +284,52 @@ export default function App() {
     }
   }, [tab, sandboxSid])
 
-  // Compact HUD Overlay Mode for live play
+  // Compact HUD Overlay Mode for live play (?overlay=1 or toggle)
   if (compactOverlay) {
     const odds = liveAnalysis?.advice.combat_odds || sandboxAdvice?.combat_odds
     const recs = liveAnalysis?.advice.recommendations || sandboxAdvice?.recommendations || []
     const pos = liveAnalysis?.positioning || sandboxPos
+    const lethalRisk = odds?.lethal_risk_est ?? 0
     return (
-      <div className="min-h-screen bg-[#0c0f16] p-3">
-        <div className="mx-auto max-w-sm space-y-3 rounded-2xl border border-amber-500/40 bg-[#141925]/95 p-4 shadow-2xl">
+      <div className="min-h-screen bg-transparent p-2">
+        <div className="mx-auto w-[340px] space-y-2.5 rounded-2xl border border-amber-500/40 bg-[#101520]/85 p-3.5 shadow-2xl backdrop-blur-md">
           <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2 text-sm font-bold text-amber-400">
-              <Swords className="h-4 w-4" />
-              AutoTavern 精简教练浮窗
+            <div className="flex items-center gap-1.5 text-xs font-bold text-amber-400">
+              <Swords className="h-3.5 w-3.5" />
+              AutoTavern 精简浮窗 HUD
             </div>
             <button
               onClick={() => setCompactOverlay(false)}
-              className="rounded-lg bg-slate-800 px-2 py-1 text-xs text-slate-300 hover:bg-slate-700"
+              className="rounded-md bg-slate-800/90 px-2 py-0.5 text-[11px] text-slate-300 hover:bg-slate-700"
             >
-              返回完整界面
+              完整界面
             </button>
           </div>
           {odds && <OddsBar odds={odds} />}
-          {pos && pos.improved && (
-            <div className="rounded-xl border border-emerald-500/40 bg-emerald-950/30 p-2.5 text-xs">
-              <div className="font-semibold text-emerald-300">
-                建议调换站位 (+{(pos.delta_win * 100).toFixed(1)}% 胜率)
+          {odds && lethalRisk > 0 && (
+            <div className="flex items-center justify-between rounded-xl border border-rose-500/60 bg-rose-950/60 px-2.5 py-1.5 text-xs font-semibold text-rose-200">
+              <span>致死警告 (Lethal Risk)</span>
+              <span className="font-mono text-rose-300">
+                {(lethalRisk * 100).toFixed(1)}% · 均伤 {odds.avg_dmg_taken.toFixed(1)}
+              </span>
+            </div>
+          )}
+          {pos && pos.best_order.length > 0 && (
+            <div
+              className={
+                pos.improved
+                  ? 'rounded-xl border border-emerald-500/40 bg-emerald-950/35 p-2.5 text-xs'
+                  : 'rounded-xl border border-slate-700/70 bg-slate-900/70 p-2.5 text-xs'
+              }
+            >
+              <div className={pos.improved ? 'font-semibold text-emerald-300' : 'font-semibold text-slate-300'}>
+                {pos.improved
+                  ? `建议调换站位 (+${(pos.delta_win * 100).toFixed(1)}% 胜率)`
+                  : '当前推荐站位顺序'}
               </div>
               <div className="mt-1 flex flex-wrap gap-1 text-[11px] text-slate-200">
                 {pos.best_order.map((m, i) => (
-                  <span key={m.eid} className="rounded bg-slate-800 px-1.5 py-0.5">
+                  <span key={m.eid} className="rounded bg-slate-800/90 px-1.5 py-0.5">
                     {i + 1}. {m.name_zh}
                   </span>
                 ))}
@@ -309,17 +337,19 @@ export default function App() {
             </div>
           )}
           <div className="space-y-1.5">
-            <div className="text-xs font-semibold text-slate-400">Top-3 推荐操作</div>
+            <div className="text-[11px] font-semibold text-slate-400">Top-3 推荐操作</div>
             {recs.slice(0, 3).map((r, i) => (
               <div
                 key={r.action}
-                className="flex items-center justify-between rounded-lg bg-slate-900/90 px-2.5 py-2 text-xs"
+                className="flex items-center justify-between rounded-lg bg-slate-900/85 px-2.5 py-1.5 text-xs"
               >
-                <span className="font-medium text-slate-100">
+                <span className="truncate pr-2 font-medium text-slate-100">
                   #{i + 1} {r.label_zh}
                 </span>
-                <span className="font-mono text-amber-400">
-                  {r.prob != null ? pct(r.prob) : `${(r.delta_win || 0) >= 0 ? '+' : ''}${((r.delta_win || 0) * 100).toFixed(1)}%`}
+                <span className="shrink-0 font-mono text-amber-400">
+                  {r.prob != null
+                    ? pct(r.prob)
+                    : `${(r.delta_win || 0) >= 0 ? '+' : ''}${((r.delta_win || 0) * 100).toFixed(1)}%`}
                 </span>
               </div>
             ))}
@@ -432,24 +462,57 @@ export default function App() {
                   ))}
                 </select>
 
-                {turns.length > 0 && (
-                  <div className="mt-3">
-                    <div className="mb-1 flex justify-between text-xs text-slate-400">
-                      <span>回放时间轴</span>
-                      <span className="font-semibold text-amber-400">
-                        Turn {currentSnap?.turn} ({currentSnap?.phase})
-                      </span>
+                {turns.length > 0 && (() => {
+                  const prevSnap = turnIdx > 0 ? turns[turnIdx - 1] : null
+                  const sumBoard = (snap: any) =>
+                    (snap?.board || []).reduce(
+                      (acc: { atk: number; hp: number }, m: any) => ({
+                        atk: acc.atk + Number(m.atk || 0),
+                        hp: acc.hp + Number(m.hp || 0),
+                      }),
+                      { atk: 0, hp: 0 },
+                    )
+                  const curTot = sumBoard(currentSnap)
+                  const prevTot = prevSnap ? sumBoard(prevSnap) : null
+                  const dAtk = prevTot ? curTot.atk - prevTot.atk : 0
+                  const dHp = prevTot ? curTot.hp - prevTot.hp : 0
+                  const fmtDelta = (n: number) => `${n >= 0 ? '+' : ''}${n}`
+                  return (
+                    <div className="mt-3">
+                      <div className="mb-1 flex items-center justify-between text-xs text-slate-400">
+                        <span>回放时间轴</span>
+                        <div className="flex items-center gap-1.5">
+                          {prevTot && (
+                            <span
+                              className={[
+                                'rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold',
+                                dAtk + dHp > 0
+                                  ? 'bg-emerald-500/20 text-emerald-300'
+                                  : dAtk + dHp < 0
+                                    ? 'bg-rose-500/20 text-rose-300'
+                                    : 'bg-slate-800 text-slate-400',
+                              ].join(' ')}
+                              title="相较上一回合场面总攻血变化"
+                            >
+                              {fmtDelta(dAtk)}/{fmtDelta(dHp)}
+                            </span>
+                          )}
+                          <span className="font-semibold text-amber-400">
+                            Turn {currentSnap?.turn} ({currentSnap?.phase})
+                          </span>
+                        </div>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={Math.max(0, turns.length - 1)}
+                        value={turnIdx}
+                        onChange={(e) => setTurnIdx(Number(e.target.value))}
+                        className="w-full accent-amber-500"
+                      />
                     </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={Math.max(0, turns.length - 1)}
-                      value={turnIdx}
-                      onChange={(e) => setTurnIdx(Number(e.target.value))}
-                      className="w-full accent-amber-500"
-                    />
-                  </div>
-                )}
+                  )
+                })()}
               </div>
 
               {/* 8-Player Lobby Sidebar */}
