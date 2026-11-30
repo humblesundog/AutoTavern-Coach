@@ -22,6 +22,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -87,6 +88,10 @@ def save_queue(path: Path, data: dict[str, Any]) -> None:
 
 
 def run_shell(cmd: str | list[str], cwd: Path, stdin_text: str | None = None, timeout: int = 1800) -> tuple[int, str]:
+    if isinstance(cmd, list) and cmd:
+        resolved = shutil.which(cmd[0])
+        if resolved:
+            cmd = [resolved, *cmd[1:]]
     proc = subprocess.run(
         cmd,
         cwd=cwd,
@@ -176,7 +181,10 @@ def process_queue(
         save_queue(queue_path, data)
 
         prompt_text = build_prompt(task, REPO_ROOT)
-        cmd_parts = shlex.split(cmd_template)
+        cmd_parts = [
+            p[1:-1] if len(p) >= 2 and p[0] == p[-1] == '"' else p
+            for p in shlex.split(cmd_template, posix=(os.name != "nt"))
+        ]
         rc, output = run_shell(cmd_parts, cwd=REPO_ROOT, stdin_text=prompt_text)
 
         log_file = LOG_DIR / f"{tid}_{int(time.time())}.log"
