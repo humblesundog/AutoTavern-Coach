@@ -12,7 +12,7 @@ pub(super) fn instance_key(p: &crate::state::Player, t: CardId, old: Option<Card
     (0..CardId::INSTANCES)
         .map(|n| t.instance(n))
         .find(|k| !p.trinket_effects().any(|x| x == *k && Some(x) != old))
-        .expect("owned trinkets and powers fit in sixteen instance keys")
+        .expect("owned trinkets and powers fit in eight instance keys")
 }
 
 /// Fresh acquisition resets instance state, even when a former Cube used the same key.

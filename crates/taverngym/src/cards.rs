@@ -66,20 +66,20 @@ impl CardId {
     /// a trinket the player already owns. It has the same card data and script (`db().get`
     /// and `script` ignore the mark) but is a different key for per-card counters.
     pub const COPY: u16 = 0x8000;
-    /// The table has fewer than 4096 definitions. Four high bits distinguish up to
-    /// sixteen owned instances (Eclipse, Souvenir Stand, Cubes), without changing
-    /// the historic first-copy bit or any unmarked card index.
-    pub const INSTANCE_MASK: u16 = 0xf000;
+    /// The table has fewer than 8192 definitions. Three high bits distinguish up to
+    /// eight owned instances (Eclipse, Souvenir Stand, Cubes), without changing
+    /// the historic first-copy bit (`COPY = 0x8000`) or any unmarked card index.
+    pub const INSTANCE_MASK: u16 = 0xe000;
     pub const BASE_MASK: u16 = !Self::INSTANCE_MASK;
-    pub const INSTANCES: u16 = 16;
+    pub const INSTANCES: u16 = 8;
     pub fn instance(self, ordinal: u16) -> CardId {
         assert!(ordinal < Self::INSTANCES);
-        let mark = (ordinal >> 1) | ((ordinal & 1) << 3);
-        CardId(self.base().0 | (mark << 12))
+        let mark = (ordinal >> 1) | ((ordinal & 1) << 2);
+        CardId(self.base().0 | (mark << 13))
     }
     pub fn instance_ordinal(self) -> u16 {
-        let mark = self.0 >> 12;
-        ((mark & 7) << 1) | (mark >> 3)
+        let mark = self.0 >> 13;
+        ((mark & 3) << 1) | (mark >> 2)
     }
     pub fn copy(self) -> CardId {
         CardId(self.0 | Self::COPY)
@@ -205,6 +205,8 @@ pub struct CardDef {
     pub tw_min_minions: u8,
     /// Dark Gift offer window (first turn, last turn inclusive; None = open ended).
     pub window: Option<(u8, Option<u8>)>,
+    /// Tavern spell that gives stats (client XML tag 4254: Squirky, Timewarped Concierge, Tender).
+    pub gives_stats: bool,
 }
 
 impl CardDef {
@@ -278,6 +280,8 @@ struct RawCard {
     tw_min_minions: u8,
     #[serde(default)]
     window: Option<(Option<u8>, Option<u8>)>,
+    #[serde(default)]
+    gives_stats: bool,
 }
 
 pub struct CardDb {
@@ -387,6 +391,7 @@ impl CardDb {
                     tw_weight: c.tw_weight.unwrap_or(100),
                     tw_min_minions: c.tw_min_minions,
                     window: c.window.map(|(a, b)| (a.unwrap_or(0), b)),
+                    gives_stats: c.gives_stats,
                 }
             })
             .collect();
@@ -468,10 +473,31 @@ mod tests {
     #[test]
     fn pool_counts_match_current_ruleset() {
         let d = db();
-        assert_eq!(d.iter().filter(|c| c.pools.minion).count(), 245);
-        assert_eq!(d.iter().filter(|c| c.pools.hero).count(), 116);
-        assert_eq!(d.iter().filter(|c| c.pools.spell).count(), 70);
+        assert_eq!(d.len(), 4288);
+        assert_eq!(d.iter().filter(|c| c.pools.minion).count(), 238);
+        assert_eq!(d.iter().filter(|c| c.pools.tier7).count(), 12);
+        assert_eq!(d.iter().filter(|c| c.pools.hero).count(), 118);
+        assert_eq!(d.iter().filter(|c| c.pools.spell).count(), 74);
         assert_eq!(d.iter().filter(|c| c.pools.trinket).count(), 234);
+        assert_eq!(d.iter().filter(|c| c.pools.timewarp).count(), 204);
+    }
+
+    #[test]
+    fn card_id_instance_bijection() {
+        let base = CardId(4287);
+        assert_eq!(base.base(), base);
+        assert_eq!(base.idx(), 4287);
+        for ordinal in 0..CardId::INSTANCES {
+            let inst = base.instance(ordinal);
+            assert_eq!(inst.base(), base);
+            assert_eq!(inst.idx(), 4287);
+            assert_eq!(inst.instance_ordinal(), ordinal);
+            if ordinal == 0 {
+                assert_eq!(inst, base);
+            } else if ordinal == 1 {
+                assert_eq!(inst, base.copy());
+            }
+        }
     }
 
     #[test]
