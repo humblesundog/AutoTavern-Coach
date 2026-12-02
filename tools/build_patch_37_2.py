@@ -347,7 +347,7 @@ def main() -> None:
         is_active = (
             bool(set(new_pools) & {"minion", "tier7", "spell", "hero", "timewarp"})
             or (entry.get("normal") and entry["normal"] in (target_minion | target_tier7 | target_timewarp))
-            or cid in {"BGFYM_000", "BGFYM_000_G", "BGFYM_011", "BGFYM_011_G"}
+            or cid in {"BGFYM_000", "BGFYM_000_G", "BGFYM_002t", "BGFYM_002t_G", "BGFYM_011", "BGFYM_011_G"}
             or entry["kind"] == "hero_power"
         )
 

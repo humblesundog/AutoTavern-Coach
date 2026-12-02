@@ -681,6 +681,22 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
         ), // Faceless Operative
         // ------------------------------------------------------------------ deities
         ("BGFYM_000", E), // C'Thun: content::deity_awakened
+        // N'Zoth (Patch 37.2): Deity (3), Taunt. Deathrattle: Return to sleep.
+        // Reawakens after 3 friendly Aberrations die (except Deities).
+        (
+            "BGFYM_009",
+            Script {
+                deathrattle: Some(|c, me| {
+                    if c.combat {
+                        c.cs[me.side].deity_awakened = false;
+                        c.cs[me.side].deity_eid = 0;
+                        c.cs[me.side].aberration_deaths = 0;
+                        c.cs[me.side].deity_waiting = false;
+                    }
+                }),
+                ..E
+            },
+        ),
         (
             "BGFYM_011",
             Script {

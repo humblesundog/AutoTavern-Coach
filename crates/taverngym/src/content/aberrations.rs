@@ -198,8 +198,8 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                 ..E
             },
         ),
-        // Harbinger Aph'lass: whenever you discard a card, give your Deity +2/+1 (+4/+2) and
-        // improve this (each improvement adds the base again).
+        // Harbinger Aph'lass (Patch 37.2): whenever you discard a card, give your Deity +1/+1 (+2/+2)
+        // and improve this (each improvement adds the base again).
         (
             "BGFYM_005",
             Script {
@@ -210,15 +210,15 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                     let k = me
                         .g()
                         .saturating_add(c.minion(me.eid).map_or(0, |m| m.counter));
-                    buff_deity(c, me.side, 2 * k, k);
+                    buff_deity(c, me.side, k, k);
                     c.counter_perm(me.side, me.eid, me.g());
                 }),
                 listens: ev::DISCARDED,
                 flags: flag::IMPROVES,
-                // "Whenever you discard a card, give your Deity +2/+1 and improve this."
+                // "Whenever you discard a card, give your Deity +1/+1 and improve this."
                 shown: Some(|_, sh| {
                     let k = sh.g().saturating_add(sh.counter());
-                    vec![2 * k, k]
+                    vec![k, k]
                 }),
                 ..E
             },
@@ -292,6 +292,191 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                     }
                 }),
                 battlecry_target: TargetSpec::FriendlyOther,
+                ..E
+            },
+        ),
+        // ------------------------------------------------------------------ Patch 37.2 Aberrations
+        // Growing Ooze: discard effect lives in `content::on_discard`.
+        (
+            "BG36_305",
+            Script {
+                shown: Some(|c, sh| {
+                    let b = c.player_ref(sh.side).map_or(0, |p| p.stats.growing_ooze_bonus);
+                    vec![2i32.saturating_mul(1 + b), 1 + b]
+                }),
+                ..E
+            },
+        ),
+        // Erupting Eyestalk: Whenever you summon an Aberration, give this and your Deity +2/+1 (+4/+2).
+        (
+            "BG37_050",
+            Script {
+                on_event: Some(|c, me, e| {
+                    if let Event::Summoned { side, eid } = e
+                        && *side == me.side
+                        && *eid != me.eid
+                        && c.minion(*eid).is_some_and(|m| m.is(Races::ABERRATION))
+                    {
+                        c.buff(me.eid, 2 * me.g(), me.g());
+                        buff_deity(c, me.side, 2 * me.g(), me.g());
+                    }
+                }),
+                listens: ev::SUMMONED,
+                ..E
+            },
+        ),
+        // Faceless Necromancer: Reborn. Activate (0): Discard a card to give your left-most
+        // (2 left-most) Aberration(s) Reborn until next turn.
+        (
+            "BG37_512",
+            Script {
+                activate: Some((0, TargetSpec::Hand, |c, me, t| {
+                    if crate::recruit::discard_card(c, me.side, t).is_none() {
+                        return;
+                    }
+                    let targets: Vec<EntityId> = c.boards[me.side]
+                        .iter()
+                        .filter(|m| m.alive() && m.is(Races::ABERRATION))
+                        .take(me.g() as usize)
+                        .map(|m| m.eid)
+                        .collect();
+                    for e in targets {
+                        c.give_kw_temp(e, Kw::REBORN);
+                    }
+                })),
+                ..E
+            },
+        ),
+        // Sickly Ooze: Rally: Get 1 (2) Growing Oozes.
+        (
+            "BG37_521",
+            Script {
+                rally: Some(|c, me, _| give_n(c, me.side, "BG36_305", me.g() as usize)),
+                ..E
+            },
+        ),
+        // Underrot Infestor: Deathrattle: Summon two (four) 1/1 Tentacles. Give them this minion's Attack.
+        (
+            "BG37_051",
+            Script {
+                deathrattle: Some(|c, me| {
+                    let atk = c
+                        .minion(me.eid)
+                        .map(|m| m.atk)
+                        .or_else(|| {
+                            c.cs[me.side]
+                                .dead
+                                .iter()
+                                .rev()
+                                .find(|d| d.eid == me.eid)
+                                .map(|d| d.atk)
+                        })
+                        .unwrap_or(0)
+                        .max(0);
+                    let spawned = c.summon_card(me.side, me.pos, cid(TENTACLE), (2 * me.g()) as usize);
+                    for e in spawned {
+                        c.buff(e, atk, 0);
+                    }
+                }),
+                ..E
+            },
+        ),
+        // Vindictive Preacher: Avenge (3): Give your Deity +7/+7 (+14/+14).
+        (
+            "BG37_054",
+            Script {
+                avenge: Some((3, 3, |c, me| {
+                    buff_deity(c, me.side, 7 * me.g(), 7 * me.g());
+                })),
+                ..E
+            },
+        ),
+        // Tainted Tormentor: Whenever you summon an Aberration, give it +3 (+6) Attack.
+        // (Improved by each card you've discarded this game!)
+        (
+            "BG37_049",
+            Script {
+                on_event: Some(|c, me, e| {
+                    if let Event::Summoned { side, eid } = e
+                        && *side == me.side
+                        && *eid != me.eid
+                        && c.minion(*eid).is_some_and(|m| m.is(Races::ABERRATION))
+                    {
+                        let n = c.player_ref(me.side).map_or(0, |p| p.stats.cards_discarded);
+                        let k = me.g().saturating_mul(3i32.saturating_add(n));
+                        c.buff(*eid, k, 0);
+                    }
+                }),
+                listens: ev::SUMMONED,
+                shown: Some(|c, sh| {
+                    let n = c.player_ref(sh.side).map_or(0, |p| p.stats.cards_discarded);
+                    vec![sh.g().saturating_mul(3i32.saturating_add(n))]
+                }),
+                ..E
+            },
+        ),
+        // Shambling Shadowfiend: Activate (0): Discard a card and its neighbors. Gain 1 (2) Gold for each discarded.
+        (
+            "BG37_052",
+            Script {
+                activate: Some((0, TargetSpec::Hand, |c, me, t| {
+                    let hids: Vec<EntityId> = c
+                        .player_ref(me.side)
+                        .and_then(|p| {
+                            let idx = p.hand.iter().position(|h| h.hid == t)?;
+                            let lo = idx.saturating_sub(1);
+                            let hi = (idx + 1).min(p.hand.len().saturating_sub(1));
+                            Some(
+                                p.hand[lo..=hi]
+                                    .iter()
+                                    .filter(|h| crate::recruit::discardable(h) && !h.held)
+                                    .map(|h| h.hid)
+                                    .collect(),
+                            )
+                        })
+                        .unwrap_or_default();
+                    let mut n = 0i32;
+                    for h in hids {
+                        if crate::recruit::discard_card(c, me.side, h).is_some() {
+                            n += 1;
+                        }
+                    }
+                    if n > 0 {
+                        c.gain_gold(me.side, n.saturating_mul(me.g()));
+                    }
+                })),
+                ..E
+            },
+        ),
+        // Ominous Ooze: Battlecry and Deathrattle: Get 1 (2) Growing Oozes.
+        (
+            "BG37_514",
+            Script {
+                battlecry: Some(|c, me, _| give_n(c, me.side, "BG36_305", me.g() as usize)),
+                deathrattle: Some(|c, me| give_n(c, me.side, "BG36_305", me.g() as usize)),
+                ..E
+            },
+        ),
+        // Merciless Warden: Avenge (4): Deal damage equal to this minion's Attack to the
+        // highest-Health enemy minion (twice).
+        (
+            "BG37_510",
+            Script {
+                avenge: Some((4, 4, |c, me| {
+                    for _ in 0..me.g() {
+                        let Some(a) = c.minion(me.eid).map(|m| m.atk) else {
+                            return;
+                        };
+                        let keyed: Vec<(EntityId, i64)> = c.boards[1 - me.side]
+                            .iter()
+                            .filter(|m| m.alive())
+                            .map(|m| (m.eid, m.hp as i64))
+                            .collect();
+                        if let Some(t) = c.pick_max(keyed) {
+                            c.damage(me.eid, t, a);
+                        }
+                    }
+                })),
                 ..E
             },
         ),

@@ -25,172 +25,7 @@
       "remove": []
     },
     "timewarp": {
-      "add": [
-        "BG34_Giant_001_G",
-        "BG34_Giant_006_G",
-        "BG34_Giant_007_G",
-        "BG34_Giant_009_G",
-        "BG34_Giant_017_G",
-        "BG34_Giant_032_G",
-        "BG34_Giant_035_G",
-        "BG34_Giant_038_G",
-        "BG34_Giant_039_G",
-        "BG34_Giant_041_G",
-        "BG34_Giant_042_G",
-        "BG34_Giant_064_G",
-        "BG34_Giant_066_G",
-        "BG34_Giant_067_G",
-        "BG34_Giant_069_G",
-        "BG34_Giant_071_G",
-        "BG34_Giant_072_G",
-        "BG34_Giant_074t_G",
-        "BG34_Giant_081_G",
-        "BG34_Giant_082_G",
-        "BG34_Giant_102_G",
-        "BG34_Giant_110_G",
-        "BG34_Giant_120_G",
-        "BG34_Giant_201_G",
-        "BG34_Giant_202_G",
-        "BG34_Giant_204_G",
-        "BG34_Giant_205_G",
-        "BG34_Giant_206_G",
-        "BG34_Giant_207_G",
-        "BG34_Giant_208_G",
-        "BG34_Giant_209_G",
-        "BG34_Giant_300_G",
-        "BG34_Giant_302_G",
-        "BG34_Giant_305_G",
-        "BG34_Giant_306_G",
-        "BG34_Giant_311_G",
-        "BG34_Giant_313_G",
-        "BG34_Giant_314_G",
-        "BG34_Giant_318_G",
-        "BG34_Giant_319_G",
-        "BG34_Giant_320_G",
-        "BG34_Giant_321_G",
-        "BG34_Giant_324_G",
-        "BG34_Giant_327_G",
-        "BG34_Giant_328_G",
-        "BG34_Giant_331_G",
-        "BG34_Giant_333_G",
-        "BG34_Giant_342_G",
-        "BG34_Giant_360_G",
-        "BG34_Giant_362_G",
-        "BG34_Giant_370_G",
-        "BG34_Giant_580_G",
-        "BG34_Giant_581_G",
-        "BG34_Giant_583_G",
-        "BG34_Giant_584_G",
-        "BG34_Giant_585_G",
-        "BG34_Giant_586_G",
-        "BG34_Giant_589_G",
-        "BG34_Giant_590_G",
-        "BG34_Giant_591_G",
-        "BG34_Giant_593_G",
-        "BG34_Giant_594_G",
-        "BG34_Giant_595_G",
-        "BG34_Giant_596_G",
-        "BG34_Giant_597_G",
-        "BG34_Giant_598_G",
-        "BG34_Giant_602_G",
-        "BG34_Giant_604_G",
-        "BG34_Giant_605_G",
-        "BG34_Giant_608_G",
-        "BG34_Giant_609_G",
-        "BG34_Giant_618_G",
-        "BG34_Giant_644_G",
-        "BG34_Giant_671_G",
-        "BG34_Giant_676_G",
-        "BG34_Giant_677_G",
-        "BG34_Giant_679_G",
-        "BG34_Giant_680_G",
-        "BG34_Giant_684_G",
-        "BG34_Giant_777_G",
-        "BG34_Giant_801_G",
-        "BG34_PreMadeChamp_004_G",
-        "BG34_PreMadeChamp_011_G",
-        "BG34_PreMadeChamp_013_G",
-        "BG34_PreMadeChamp_022_G",
-        "BG34_PreMadeChamp_031_G",
-        "BG34_PreMadeChamp_032_G",
-        "BG34_PreMadeChamp_049_G",
-        "BG34_PreMadeChamp_065_G",
-        "BG34_PreMadeChamp_067_G",
-        "BG34_PreMadeChamp_076_G",
-        "BG34_PreMadeChamp_078_G",
-        "BG34_PreMadeChamp_083_G",
-        "BG34_PreMadeChamp_200_G",
-        "BG37_170_G",
-        "BG37_176_G",
-        "BG37_181_G",
-        "BG37_515_G",
-        "BG37_516_G",
-        "BG37_Giant_170_G",
-        "BG37_Giant_171_G",
-        "BG37_Giant_172_G",
-        "BG37_Giant_230_G",
-        "BG37_Giant_231_G",
-        "BG37_Giant_232_G",
-        "BG37_Giant_233_G",
-        "BG37_Giant_300_G",
-        "BG37_Giant_301_G",
-        "BG37_Giant_302_G",
-        "BG37_Giant_303_G",
-        "BG37_Giant_304_G",
-        "BG37_Giant_305_G",
-        "BG37_Giant_306_G",
-        "BG37_Giant_307_G",
-        "BG37_Giant_400_G",
-        "BG37_Giant_401_G",
-        "BG37_Giant_402_G",
-        "BG37_Giant_500_G",
-        "BG37_Giant_502_G",
-        "BG37_Giant_503_G",
-        "BG37_Giant_520_G",
-        "BG37_Giant_521_G",
-        "BG37_Giant_522_G",
-        "BG37_Giant_523_G",
-        "BG37_Giant_524_G",
-        "BG37_Giant_525_G",
-        "BG37_Giant_526_G",
-        "BG37_Giant_528_G",
-        "BG37_Giant_529_G",
-        "BG37_Giant_531_G",
-        "BG37_Giant_532_G",
-        "BG37_Giant_533_G",
-        "BG37_Giant_534_G",
-        "BG37_Giant_535_G",
-        "BG37_Giant_801_G",
-        "BG37_Giant_805_G",
-        "BG37_Giant_806_G",
-        "BG37_Giant_810_G",
-        "BG37_Giant_811_G",
-        "BG37_Giant_812_G",
-        "BG37_Giant_815_G",
-        "BG37_Giant_816_G",
-        "BG37_Giant_820_G",
-        "BG37_Giant_822_G",
-        "BG37_Giant_823_G",
-        "BG37_Giant_825_G",
-        "BG37_Giant_826_G",
-        "BG37_Giant_830_G",
-        "BG37_Giant_831_G",
-        "BG37_Giant_835_G",
-        "BG37_Giant_836_G",
-        "BG37_Giant_891_G",
-        "BG37_Giant_892_G",
-        "BG37_Giant_893_G",
-        "BG37_Giant_894_G",
-        "BG37_Giant_895_G",
-        "BG37_Giant_896_G",
-        "BG37_Giant_897_G",
-        "BG37_Giant_899_G",
-        "BG37_Giant_900_G",
-        "BG37_Giant_901_G",
-        "BG37_Giant_902_G",
-        "BG37_Giant_910_G",
-        "BG37_Giant_911_G"
-      ],
+      "add": [],
       "remove": []
     }
   },
@@ -387,339 +222,13 @@
     "BG34_990": {
       "gives_stats": true
     },
-    "BG34_Giant_001_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_006_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_007_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_009_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_017_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_032_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_035_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_038_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_039_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_041_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_042_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_064_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_066_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_067_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
     "BG34_Giant_069": {
       "text": "Whenever this takes damage, your Blood Gems give an extra +1 Attack this game. (3 times per combat.)",
       "text_zh": "每当本随从受到伤害，在本局对战中，你的鲜血宝石使随从额外获得+1攻击力。（每场战斗限3次。）"
     },
     "BG34_Giant_069_G": {
       "text": "Whenever this takes damage, your Blood Gems give an extra +2 Attack this game. (3 times per combat.)",
-      "text_zh": "每当本随从受到伤害，在本局对战中，你的鲜血宝石使随从额外获得+2攻击力。（每场战斗限3次。）",
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_071_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_072_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_074t_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_081_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_082_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_102_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_110_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_120_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_201_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_202_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_204_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_205_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_206_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_207_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_208_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_209_G": {
-      "cost": 2,
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_300_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_302_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_305_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_306_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_311_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_313_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_314_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_318_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_319_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_320_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_321_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_324_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_327_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_328_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_331_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_333_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_342_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_360_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_362_G": {
-      "cost": 1,
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_370_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_580_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_581_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_583_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_584_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_585_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_586_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_589_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_590_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_591_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_593_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_594_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_595_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_596_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_597_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_598_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_602_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_604_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_605_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_608_G": {
-      "cost": 1,
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_609_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_618_G": {
-      "cost": 1,
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_644_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_671_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_676_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_677_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_679_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_680_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_684_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_777_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_Giant_801_G": {
-      "tw_types": [],
-      "tw_weight": 400
+      "text_zh": "每当本随从受到伤害，在本局对战中，你的鲜血宝石使随从额外获得+2攻击力。（每场战斗限3次。）"
     },
     "BG34_HERO_000p": {
       "text": "On Turn 8, visit the Major Timewarp. (7 turns left!)",
@@ -729,63 +238,13 @@
       "text": "On Turn 5, visit the Minor Timewarp. (4 turns left!)",
       "text_zh": "在第5回合，前往小型时空扭曲。（还剩4回合！）"
     },
-    "BG34_PreMadeChamp_004_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_PreMadeChamp_011_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_PreMadeChamp_013_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_PreMadeChamp_022_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_PreMadeChamp_031_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_PreMadeChamp_032_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_PreMadeChamp_049_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_PreMadeChamp_065_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_PreMadeChamp_067_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_PreMadeChamp_076_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_PreMadeChamp_078_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG34_PreMadeChamp_083_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
     "BG34_PreMadeChamp_200": {
       "text": "After you cast a Tavern spell, get an extra copy of it. (3 times per turn.)",
       "text_zh": "在你施放一个酒馆法术后，额外获取它的一张复制。（每回合限3次。）"
     },
     "BG34_PreMadeChamp_200_G": {
       "text": "After you cast a Tavern spell, get 2 extra copies of it. (3 times per turn.)",
-      "text_zh": "在你施放一个酒馆法术后，额外获取它的2张复制。（每回合限3次。）",
-      "tw_types": [],
-      "tw_weight": 100
+      "text_zh": "在你施放一个酒馆法术后，额外获取它的2张复制。（每回合限3次。）"
     },
     "BG35_149": {
       "gives_stats": true
@@ -863,6 +322,20 @@
       "text": "Your teammate gains 1 Gold. (Twice per turn.)",
       "text_zh": "你的队友获得1枚铸币。（每回合限两次。）"
     },
+    "BGFYM_002t": {
+      "atk": 1,
+      "hp": 1,
+      "keywords": [],
+      "text": "",
+      "text_zh": ""
+    },
+    "BGFYM_002t_G": {
+      "atk": 2,
+      "hp": 2,
+      "keywords": [],
+      "text": "",
+      "text_zh": ""
+    },
     "EBG_Spell_014": {
       "gives_stats": true,
       "text": "Give a minion +4 Attack.",
@@ -895,18 +368,6 @@
       "text": "Whenever you cast a spell on this, summon two 1/1 Skeletons. (3 times per turn.)",
       "text_zh": "每当你对本随从施放法术，召唤两个1/1的骷髅（每回合限3次。）"
     },
-    "BG37_170_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_176_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_181_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
     "BG37_311": {
       "gives_stats": true
     },
@@ -929,14 +390,6 @@
       "text": "Mission: Fill your warband to give your minions +4/+2 permanently.",
       "text_zh": "使命：填满你的战队，即可使你的随从永久获得+4/+2。"
     },
-    "BG37_515_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_516_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
     "BG37_890": {
       "gives_stats": true
     },
@@ -949,111 +402,13 @@
     "BG37_893": {
       "gives_stats": true
     },
-    "BG37_Giant_170_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_171_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_172_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_230_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_231_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_232_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_233_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_300_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_301_G": {
-      "tw_types": [],
-      "tw_weight": 200
-    },
-    "BG37_Giant_302_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_303_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_304_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_305_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_306_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_307_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_400_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_401_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_402_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_500_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_502_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_503_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_520_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_521_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
     "BG37_Giant_522": {
       "text": "Activate (1): Get 3 random Tavern spells. After you cast one, discard the others.",
       "text_zh": "发动（1）：随机获取3张酒馆法术牌，在你施放其中一个后，弃掉其余的。"
     },
     "BG37_Giant_522_G": {
       "text": "Activate (1): Get 6 random Tavern spells. After you cast two, discard the others.",
-      "text_zh": "发动（1）：随机获取6张酒馆法术牌，在你施放其中两个后，弃掉其余的。",
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_523_G": {
-      "tw_types": [],
-      "tw_weight": 100
+      "text_zh": "发动（1）：随机获取6张酒馆法术牌，在你施放其中两个后，弃掉其余的。"
     },
     "BG37_Giant_524": {
       "text": "After you cast a spell on this, get a Growing Ooze. (2 times per turn.)",
@@ -1061,21 +416,7 @@
     },
     "BG37_Giant_524_G": {
       "text": "After you cast a spell on this, get 2 Growing Oozes. (2 times per turn.)",
-      "text_zh": "在你对本随从施放法术后，获取2张成长软泥怪。（每回合限2次。）",
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_525_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_526_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_528_G": {
-      "tw_types": [],
-      "tw_weight": 100
+      "text_zh": "在你对本随从施放法术后，获取2张成长软泥怪。（每回合限2次。）"
     },
     "BG37_Giant_529": {
       "text": "After you discard a card, get a copy of it. (3 times per turn.)",
@@ -1083,45 +424,7 @@
     },
     "BG37_Giant_529_G": {
       "text": "After you discard a card, get a copy of it. (6 times per turn.)",
-      "text_zh": "在你弃掉一张牌后，获取一张该牌的复制。（每回合限6次。）",
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_531_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_532_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_533_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_534_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_535_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_801_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_805_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_806_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_810_G": {
-      "tw_types": [],
-      "tw_weight": 100
+      "text_zh": "在你弃掉一张牌后，获取一张该牌的复制。（每回合限6次。）"
     },
     "BG37_Giant_811": {
       "text": "After you play a Blood Gem on a minion, give it Resilient until next turn. (3 times per turn.)",
@@ -1129,109 +432,7 @@
     },
     "BG37_Giant_811_G": {
       "text": "After you play a Blood Gem on a minion, give it Resilient until next turn. (6 times per turn.)",
-      "text_zh": "在你对随从使用鲜血宝石后，直到下回合，使其获得坚韧。（每回合限6次。）",
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_812_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_815_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_816_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_820_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_822_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_823_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_825_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_826_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_830_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_831_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_835_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_836_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_891_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_892_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_893_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_894_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_895_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_896_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_897_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_899_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_900_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_901_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_902_G": {
-      "tw_types": [],
-      "tw_weight": 120
-    },
-    "BG37_Giant_910_G": {
-      "tw_types": [],
-      "tw_weight": 100
-    },
-    "BG37_Giant_911_G": {
-      "tw_types": [],
-      "tw_weight": 100
+      "text_zh": "在你对随从使用鲜血宝石后，直到下回合，使其获得坚韧。（每回合限6次。）"
     },
     "BG37_HERO_301p": {
       "text": "Skip your first turn to visit the Major Timewarp instead. Lock cards you buy until you spend 45 Gold. (45 left!)",

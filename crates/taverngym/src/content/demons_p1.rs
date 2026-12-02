@@ -165,18 +165,30 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                 ..E
             },
         ),
-        // Tichondrius: after your hero takes damage, give your Demons +4/+4 (+8/+8).
+        // Tichondrius (Patch 37.2): after your hero takes damage, give your Demons +2/+2 (+4/+4).
+        // At the end of your turn, improve this.
         (
             "BG26_523",
             Script {
                 on_event: Some(|c, me, e| {
                     if hero_hit(me, e).is_some() {
+                        let k = 2i32.saturating_mul(
+                            me.g().saturating_add(c.minion(me.eid).map_or(0, |m| m.counter)),
+                        );
                         for t in c.friendly_where(me.side, |m| m.is(Races::DEMON)) {
-                            c.buff(t, 4 * me.g(), 4 * me.g());
+                            c.buff(t, k, k);
                         }
                     }
                 }),
+                end_of_turn: Some(|c, me| {
+                    c.counter_perm(me.side, me.eid, me.g());
+                }),
                 listens: ev::HERO_DAMAGED,
+                flags: flag::IMPROVES,
+                shown: Some(|_, sh| {
+                    let k = 2i32.saturating_mul(sh.g().saturating_add(sh.counter()));
+                    vec![k, k]
+                }),
                 ..E
             },
         ),
@@ -195,21 +207,21 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                 ..E
             },
         ),
-        // Devilish Distractor: whenever you cast a spell on this, minions in the Tavern +1/+2
-        // (+2/+4) this game.
+        // Devilish Distractor (Patch 37.2): whenever you cast a spell on this, minions in the
+        // Tavern +1/+1 (+2/+2) this game.
         (
             "BG36_762",
             Script {
                 on_event: Some(|c, me, e| {
                     if aimed_at_me(c, me, e) {
-                        tavern_this_game(c, me.side, me.g(), 2 * me.g());
+                        tavern_this_game(c, me.side, me.g(), me.g());
                     }
                 }),
                 listens: ev::SPELL_CAST,
                 ..E
             },
         ),
-        // Eredar Escapist: after your hero takes 4 damage, get 1 (2) Corrupted Cupcakes.
+        // Eredar Escapist: after your hero takes 5 damage, get 1 (2) Corrupted Cupcakes.
         (
             "BG36_733",
             Script {
@@ -226,6 +238,106 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                 // "After your hero takes 5 damage, get a copy of Corrupted Cupcakes.
                 // (5 left!)"
                 shown: Some(|_, sh| vec![5, (5 - sh.counter()).max(0)]),
+                ..E
+            },
+        ),
+        // ------------------------------------------------------------------ Patch 37.2 Demons
+        // Hardy Felhound: Resilient.
+        ("BG37_005", E),
+        // Pain Promoter: +1/+2 (+2/+4) per damage your hero has taken this game (`engine::bonus_of`).
+        ("BG37_007", E),
+        // Imp-erial: Taunt, Resilient. Mission: Once this is attacked 5 times, get 1 (2) random Golden Demons. (5 left!)
+        (
+            "BG37_008",
+            Script {
+                on_event: Some(|c, me, e| {
+                    if matches!(e, Event::Attacks { defender, .. } if *defender == me.eid)
+                        && c.advance_mission(me.side, me.eid, 1, 5)
+                    {
+                        let tier = c.tier(me.side);
+                        for _ in 0..me.g() {
+                            if let Some(card) = c.random_minion(|d| {
+                                d.tier <= tier && d.races.intersects(Races::DEMON) && d.golden.is_some()
+                            }) {
+                                c.give_card(me.side, db().golden_of(card));
+                            }
+                        }
+                    }
+                }),
+                listens: ev::ATTACKS,
+                shown: Some(|_, sh| vec![5, (5 - sh.counter()).max(0)]),
+                ..E
+            },
+        ),
+        // Nonchalant Napper: Resilient. Whenever this is attacked, get 1 (2) random Tavern spells.
+        (
+            "BG37_006",
+            Script {
+                on_event: Some(|c, me, e| {
+                    if matches!(e, Event::Attacks { defender, .. } if *defender == me.eid) {
+                        let tier = c.tier(me.side);
+                        for _ in 0..me.g() {
+                            if let Some(sp) = c.random_spell(|d| d.tier <= tier) {
+                                c.give_card(me.side, sp);
+                            }
+                        }
+                    }
+                }),
+                listens: ev::ATTACKS,
+                ..E
+            },
+        ),
+        // Shadowdancer: Taunt. Deathrattle: Get 1 (2) Staffs of Enrichment.
+        (
+            "BG32_891",
+            Script {
+                deathrattle: Some(|c, me| give_n(c, me.side, "BG28_886", me.g() as usize)),
+                ..E
+            },
+        ),
+        // Dream Inquisitor: Whenever you cast a Tavern spell, deal 1 damage to your hero
+        // and give your Demons +1/+1 (twice).
+        (
+            "BG32_892",
+            Script {
+                on_event: Some(|c, me, e| {
+                    if matches!(e, Event::SpellCast { side, tavern: true, .. } if *side == me.side) {
+                        for _ in 0..me.g() {
+                            c.hero_damage(me.side, 1);
+                            for t in c.friendly_where(me.side, |m| m.is(Races::DEMON)) {
+                                c.buff(t, 1, 1);
+                            }
+                        }
+                    }
+                }),
+                listens: ev::SPELL_CAST,
+                ..E
+            },
+        ),
+        // Void Pup Trainer: Battlecry: Give minions in the Tavern from Tier 3 and below +3/+3 (+6/+6) this game.
+        (
+            "BG35_152",
+            Script {
+                battlecry: Some(|c, me, _| {
+                    let k = 3 * me.g();
+                    if let Some(p) = c.player(me.side) {
+                        p.stats.tavern_low_atk = p.stats.tavern_low_atk.saturating_add(k);
+                        p.stats.tavern_low_hp = p.stats.tavern_low_hp.saturating_add(k);
+                    }
+                    let sids: Vec<EntityId> = c
+                        .player_ref(me.side)
+                        .map(|p| {
+                            p.shop
+                                .iter()
+                                .filter(|s| s.item.as_minion().is_some_and(|m| m.tier <= 3))
+                                .map(|s| s.sid)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    for sid in sids {
+                        c.buff(sid, k, k);
+                    }
+                }),
                 ..E
             },
         ),

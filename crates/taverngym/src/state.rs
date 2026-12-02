@@ -591,6 +591,11 @@ pub struct PlayerStats {
     pub tavern_hp: i32,
     pub tavern_elemental_atk: i32,
     pub tavern_elemental_hp: i32,
+    /// Permanent Tavern buff for minions from Tier 3 and below (Void Pup Trainer).
+    #[serde(default)]
+    pub tavern_low_atk: i32,
+    #[serde(default)]
+    pub tavern_low_hp: i32,
     /// "Minions of <type> in the Tavern have +a/+h this game": (types mask, a, h).
     #[serde(default)]
     pub tavern_race: Vec<(u16, i32, i32)>,

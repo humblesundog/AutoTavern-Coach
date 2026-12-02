@@ -188,12 +188,13 @@ fn nzoth_deity_awakens_at_three_deaths_at_death_pos_and_excludes_deity_deaths() 
     c.resolve_deaths();
     assert_ne!(c.cs[0].deity_eid, 0);
     assert_eq!(c.boards[0][1].card, cid("BGFYM_009"));
-    // Killing N'Zoth itself must NOT increment aberration_deaths.
-    let before = c.cs[0].aberration_deaths;
+    // Killing N'Zoth triggers its Deathrattle (returns to sleep -> resets aberration_deaths to 0)
+    // and must NOT count N'Zoth itself as an Aberration death (0, not 1).
     let d_eid = c.cs[0].deity_eid;
     c.destroy(d_eid);
     c.resolve_deaths();
-    assert_eq!(c.cs[0].aberration_deaths, before);
+    assert_eq!(c.cs[0].aberration_deaths, 0);
+    assert!(!c.cs[0].deity_awakened);
 }
 
 #[test]
@@ -297,4 +298,94 @@ fn m3a_batch1_spells_and_elementals() {
         c.run_board_hook(0, |s| s.end_of_turn, 1, "eot");
     });
     assert_eq!(stats(&g, 0), vec![(4 + 9, 8 + 9), (2 + 9, 1 + 9)]);
+}
+
+#[test]
+fn m3a_batch2_demons_aberrations_growing_ooze_and_nzoth_reawaken() {
+    // 1. Growing Ooze discarded via Shambling Shadowfiend scales (+2/+1, then +4/+2) + gains Gold.
+    let mut g = game(37225);
+    g.players[0].deity = Some(DeityState {
+        card: cid("BGFYM_009"),
+        atk: 1,
+        hp: 1,
+        golden: false,
+        reborn: false,
+    });
+    set_board(&mut g, 0, &["BG37_052"]); // Shambling Shadowfiend 4/8
+    g.players[0].gold = 0;
+    give(&mut g, 0, "BG36_305"); // index 0
+    give(&mut g, 0, "BG36_305"); // index 1
+    give(&mut g, 0, "BG28_810"); // index 2 (Tavern Coin)
+    // Activate Shambling Shadowfiend targeting middle card (index 1) -> discards all 3!
+    g.apply(0, Action::Activate(0)).unwrap();
+    g.apply(0, Action::Choose(1)).unwrap();
+    assert!(g.players[0].hand.is_empty());
+    assert_eq!(g.players[0].gold, 3);
+    // 2 Growing Oozes discarded: +2/+1 then +4/+2 = +6/+3 on Shadowfiend & Deity!
+    assert_eq!(stats(&g, 0)[0], (4 + 6, 8 + 3));
+    let d = g.players[0].deity.as_ref().unwrap();
+    assert_eq!((d.atk, d.hp), (1 + 6, 1 + 3));
+
+    // 2. N'Zoth Deathrattle returns to sleep and re-awakens after 3 more Aberration deaths.
+    let mut g = game(37226);
+    g.players[0].deity = Some(DeityState {
+        card: cid("BGFYM_009"),
+        atk: 5,
+        hp: 5,
+        golden: false,
+        reborn: false,
+    });
+    set_board(
+        &mut g,
+        0,
+        &[
+            "BG36_305", "BG36_305", "BG36_305", "BG36_305", "BG36_305", "BG36_305",
+        ],
+    );
+    {
+        let mut c = combat_ctx(&mut g);
+        for _ in 0..3 {
+            let e = c.boards[0][0].eid;
+            c.destroy(e);
+            c.resolve_deaths();
+        }
+        assert_ne!(c.cs[0].deity_eid, 0);
+        // Kill N'Zoth -> Deathrattle resets deity_eid & aberration_deaths to 0.
+        let nz = c.cs[0].deity_eid;
+        c.destroy(nz);
+        c.resolve_deaths();
+        assert_eq!(c.cs[0].deity_eid, 0);
+        assert_eq!(c.cs[0].aberration_deaths, 0);
+        // Kill 3 more Aberrations -> N'Zoth re-awakens!
+        for _ in 0..3 {
+            let e = c.boards[0][0].eid;
+            c.destroy(e);
+            c.resolve_deaths();
+        }
+        assert_ne!(c.cs[0].deity_eid, 0);
+        assert_eq!(c.boards[0][0].card, cid("BGFYM_009"));
+    }
+
+    // 3. Underrot Infestor summons two 1/1 Tentacles and gives them its Attack.
+    let mut g = game(37227);
+    set_board(&mut g, 0, &["BG37_051"]); // 6/4
+    {
+        let mut c = combat_ctx(&mut g);
+        let e = c.boards[0][0].eid;
+        c.destroy(e);
+        c.resolve_deaths();
+        assert_eq!(c.boards[0].len(), 2);
+        assert_eq!((c.boards[0][0].atk, c.boards[0][0].hp), (7, 1));
+    }
+
+    // 4. Nonchalant Napper gets a Tavern spell when attacked; Tichondrius 37.2 scales EOT.
+    let mut g = game(37228);
+    set_board(&mut g, 0, &["BG37_006"]); // 6/5 Resilient
+    set_board(&mut g, 1, &["BG37_400"]); // 2/3
+    {
+        let mut c = combat_ctx(&mut g);
+        let atk = c.boards[1][0].eid;
+        attack_now(&mut c, 1, atk);
+    }
+    assert_eq!(g.players[0].hand.len(), 1);
 }
