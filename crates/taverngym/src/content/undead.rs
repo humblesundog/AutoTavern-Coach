@@ -269,6 +269,11 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                     }
                 }),
                 listens: ev::SPELL_CAST,
+                start_of_turn: Some(|c, me| {
+                    if let Some(m) = c.minion_mut(me.eid) {
+                        m.counter = 0;
+                    }
+                }),
                 flags: flag::TURN_USES,
                 ..E
             },

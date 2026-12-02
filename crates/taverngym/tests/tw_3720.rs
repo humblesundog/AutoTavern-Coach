@@ -598,3 +598,61 @@ fn scroll_and_piggy_bank_keep_their_purchase_turn_state() {
     play_last(&mut g, 0);
     assert_eq!(g.players[0].gold, gold + 3);
 }
+
+#[test]
+fn tumor_gains_discarded_minion_keywords_and_stats() {
+    for (id, mult) in [("BG37_Giant_525", 1), ("BG37_Giant_525_G", 2)] {
+        let mut g = game(37225);
+        set_board(&mut g, 0, &[id]);
+        let (base_atk, base_hp) = (g.players[0].board[0].atk, g.players[0].board[0].max_hp);
+        // Give a buffed minion with Divine Shield + Windfury + Resilient in hand and discard it.
+        let mut fodder = g.with_recruit(0, |c| c.new_minion(0, cid("BG_ICC_026t")));
+        fodder.atk = 7;
+        fodder.max_hp = 9;
+        fodder.hp = 9;
+        fodder.kw.0 |= Kw::DIVINE_SHIELD.0 | Kw::WINDFURY.0 | Kw::RESILIENT.0;
+        g.with_recruit(0, |c| {
+            c.add_to_hand(0, taverngym::state::Item::Minion(fodder));
+            c.add_to_hand(0, taverngym::state::Item::spell(cid("BG28_810")));
+            let spell_hid = c.g.players[0].hand[1].hid;
+            let minion_hid = c.g.players[0].hand[0].hid;
+            let _ = taverngym::recruit::discard_card(c, 0, spell_hid); // spell should not trigger Tumor
+            let _ = taverngym::recruit::discard_card(c, 0, minion_hid); // minion should trigger Tumor
+        });
+        let tumor = &g.players[0].board[0];
+        assert_eq!(tumor.atk, base_atk + 7 * mult);
+        assert_eq!(tumor.max_hp, base_hp + 9 * mult);
+        assert!(tumor.has(Kw::DIVINE_SHIELD));
+        assert!(tumor.has(Kw::WINDFURY));
+        assert!(tumor.has(Kw::RESILIENT));
+    }
+}
+
+#[test]
+fn voidpriest_copies_discarded_cards_up_to_turn_cap() {
+    for (id, cap) in [("BG37_Giant_529", 3usize), ("BG37_Giant_529_G", 6usize)] {
+        let mut g = game(37226);
+        set_board(&mut g, 0, &[id]);
+        // Discard cap + 1 spells in one turn; first `cap` return a copy, the extra one does not.
+        for i in 0..=cap {
+            g.with_recruit(0, |c| {
+                c.add_to_hand(0, taverngym::state::Item::spell(cid("BG28_810")));
+                let hid = c.g.players[0].hand.last().unwrap().hid;
+                let _ = taverngym::recruit::discard_card(c, 0, hid);
+            });
+            let expected = if i < cap { i + 1 } else { cap };
+            assert_eq!(g.players[0].hand.len(), expected);
+        }
+        // Next turn resets the per-turn counter.
+        end_turn_all(&mut g);
+        g.players[0].hand.clear();
+        g.with_recruit(0, |c| {
+            let m = c.new_minion(0, cid("BG_ICC_026t"));
+            c.add_to_hand(0, taverngym::state::Item::Minion(m));
+            let hid = c.g.players[0].hand[0].hid;
+            let _ = taverngym::recruit::discard_card(c, 0, hid);
+        });
+        assert_eq!(g.players[0].hand.len(), 1);
+        assert_eq!(g.players[0].hand[0].item.card(), cid("BG_ICC_026t"));
+    }
+}

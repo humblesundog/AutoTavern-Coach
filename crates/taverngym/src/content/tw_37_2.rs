@@ -1698,5 +1698,67 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                 ..E
             },
         ),
+        // Timewarped Tumor: Whenever you discard a minion, gain its Bonus Keywords and stats
+        // (Golden: double its stats).
+        (
+            "BG37_Giant_525",
+            Script {
+                on_event: Some(|c, me, e| {
+                    if matches!(e, Event::Discarded { side, .. } if *side == me.side)
+                        && let Some(Item::Minion(m)) = c.last_discarded_item.clone()
+                    {
+                        for k in BONUS_KWS {
+                            if m.has(k) {
+                                c.give_kw(me.eid, k);
+                            }
+                        }
+                        c.buff(
+                            me.eid,
+                            m.atk.saturating_mul(me.g()),
+                            m.max_hp.saturating_mul(me.g()),
+                        );
+                    }
+                }),
+                listens: ev::DISCARDED,
+                ..E
+            },
+        ),
+        // Timewarped Voidpriest: After you discard a card, get a copy of it. (3 (6) times per turn.)
+        (
+            "BG37_Giant_529",
+            Script {
+                on_event: Some(|c, me, e| {
+                    if !matches!(e, Event::Discarded { side, .. } if *side == me.side) {
+                        return;
+                    }
+                    let limit = 3 * me.g();
+                    let ok = c.minion_mut(me.eid).is_some_and(|m| {
+                        if m.counter < limit {
+                            m.counter += 1;
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                    if !ok {
+                        return;
+                    }
+                    match c.last_discarded_item.clone() {
+                        Some(Item::Minion(m)) => {
+                            let copy = c.full_copy(&m);
+                            c.add_to_hand(me.side, Item::Minion(copy));
+                        }
+                        Some(Item::Spell { card, data }) => {
+                            c.add_to_hand(me.side, Item::Spell { card, data });
+                        }
+                        None => {}
+                    }
+                }),
+                listens: ev::DISCARDED,
+                start_of_turn: Some(reset_turn_uses),
+                flags: flag::TURN_USES,
+                ..E
+            },
+        ),
     ]
 }
