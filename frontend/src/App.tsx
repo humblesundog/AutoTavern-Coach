@@ -21,6 +21,15 @@ type Tab = 'live' | 'sandbox' | 'data' | 'train'
 
 const pct = (v?: number | null) => (v == null ? '--' : `${(v * 100).toFixed(1)}%`)
 
+function ChronumBadge({ chronum = 0, inTimewarp = false }: { chronum?: number; inTimewarp?: boolean }) {
+  if (!(chronum > 0 || inTimewarp)) return null
+  return (
+    <span className="inline-flex w-fit rounded-full border border-neutral-200 px-2 py-0.5 text-[11px] font-medium text-neutral-700 tabular-nums">
+      时光标记 {chronum}
+    </span>
+  )
+}
+
 function OddsBar({ odds }: { odds: AdviceResult['combat_odds'] }) {
   const w = Math.max(0, Math.min(100, odds.win * 100))
   const t = Math.max(0, Math.min(100, odds.tie * 100))
@@ -224,6 +233,13 @@ export default function App() {
   }, [selectedMatch])
 
   const currentSnap = turns[turnIdx] || null
+  const observedBoard = currentSnap?.board
+  const analyzedBoard = liveAnalysis?.game_view?.me?.board
+  const liveBoard = observedBoard ?? analyzedBoard ?? []
+  const sandboxPending = sandboxView?.me?.pending
+  const sandboxTimewarp = sandboxPending?.kind === 'timewarp'
+  const sandboxChronum = (sandboxTimewarp ? sandboxPending.chronum : undefined)
+    ?? sandboxView?.me?.chronum ?? sandboxView?.me?.chronum_balance
 
   const runSnapshotAnalysis = useCallback(
     async (snap: any) => {
@@ -543,6 +559,7 @@ export default function App() {
                         <div className="mt-0.5 text-[11px] text-neutral-500 tabular-nums">
                           {currentSnap.tier}本 · {currentSnap.gold}金币
                         </div>
+                        <ChronumBadge chronum={currentSnap.chronum} inTimewarp={currentSnap.in_timewarp} />
                       </div>
                       <div className="shrink-0 font-mono text-xs font-semibold tabular-nums">
                         <span className="text-neutral-900">{currentSnap.health}</span>
@@ -631,22 +648,27 @@ export default function App() {
                   </button>
                 </div>
                 <div className="flex flex-wrap gap-2.5">
-                  {(liveAnalysis?.game_view?.me?.board || currentSnap?.board || []).length === 0 ? (
+                  {liveBoard.length === 0 ? (
                     <div className="py-5 text-xs text-neutral-400">当前战团为空</div>
                   ) : (
-                    (liveAnalysis?.game_view?.me?.board || currentSnap?.board || []).map((m: any, idx: number) => (
-                      <CardTile
-                        key={m.eid || m.entity_id || idx}
-                        cardId={m.id || m.card_id}
-                        nameZh={m.name_zh}
-                        name={m.name}
-                        atk={m.atk}
-                        hp={m.hp}
-                        tier={m.tier}
-                        golden={m.golden}
-                        keywords={m.keywords}
-                      />
-                    ))
+                    liveBoard.map((m: any, idx: number) => {
+                      const cardId = m.card_id || m.id
+                      const card = analyzedBoard?.[idx]
+                      const metadata = card?.id === cardId ? card : m
+                      return (
+                        <CardTile
+                          key={m.eid || m.entity_id || idx}
+                          cardId={cardId}
+                          nameZh={metadata.name_zh}
+                          name={metadata.name}
+                          atk={m.atk}
+                          hp={m.hp}
+                          tier={m.tier}
+                          golden={m.golden}
+                          keywords={m.keywords}
+                        />
+                      )
+                    })
                   )}
                 </div>
               </div>
@@ -864,6 +886,7 @@ export default function App() {
                         Turn {sandboxView.turn}
                       </span>
                       <span className="font-medium text-neutral-700">金币 {sandboxView.me.gold}</span>
+                      <ChronumBadge chronum={sandboxChronum} inTimewarp={sandboxTimewarp} />
                       <span className="text-neutral-600">酒馆 {sandboxView.me.tier} 本</span>
                       <span className="text-neutral-600">
                         生命 {sandboxView.me.health}
