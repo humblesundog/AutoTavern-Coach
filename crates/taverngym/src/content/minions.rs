@@ -837,7 +837,7 @@ fn surfing_sylvar(c: &mut Ctx, me: Me) {
     let goldens = c.boards[me.side].iter().filter(|m| m.golden).count() as i32;
     for _ in 0..(1 + goldens) {
         for n in c.neighbors(me.eid) {
-            c.buff(n, me.g(), 0);
+            c.buff(n, 2 * me.g(), 0);
         }
     }
 }

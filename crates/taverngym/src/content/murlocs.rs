@@ -113,6 +113,201 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                 ..E
             },
         ),
+        // ------------------------------------------------------------------ Patch 37.2 Murlocs
+        // Squirky: Activate (0): Choose a Tavern spell in your hand that gives stats.
+        // It gives an extra +3/+3 (+6/+6).
+        (
+            "BG37_862",
+            Script {
+                activate: Some((0, TargetSpec::HandStatSpell, |c, me, t| {
+                    if let Some(h) = c
+                        .player(me.side)
+                        .and_then(|p| p.hand.iter_mut().find(|h| h.hid == t))
+                    {
+                        h.spell_bonus_atk = h.spell_bonus_atk.saturating_add(3 * me.g());
+                        h.spell_bonus_hp = h.spell_bonus_hp.saturating_add(3 * me.g());
+                    }
+                })),
+                ..E
+            },
+        ),
+        // Greymist Infiltrator: Mission: Once this takes 20 damage, get 1 (2) Big Brann Plays. (20 left!)
+        (
+            "BG37_863",
+            Script {
+                on_event: Some(|c, me, e| {
+                    if let Event::Damaged { eid, amount, .. } = e
+                        && *eid == me.eid
+                        && *amount > 0
+                        && c.advance_mission(me.side, me.eid, *amount, 20)
+                    {
+                        give_n(c, me.side, "BGS_Treasures_030", me.g() as usize);
+                    }
+                }),
+                listens: ev::DAMAGED,
+                shown: Some(|_, sh| vec![20, (20 - sh.counter()).max(0)]),
+                ..E
+            },
+        ),
+        // Apprentice of Sefin: At the end of your turn, gain +2/+2 (+4/+4) and 1 (2) random Bonus Keywords.
+        (
+            "BG32_332",
+            Script {
+                end_of_turn: Some(|c, me| {
+                    c.buff(me.eid, 2 * me.g(), 2 * me.g());
+                    for _ in 0..me.g() {
+                        give_random_bonus_keyword(c, me.eid);
+                    }
+                }),
+                ..E
+            },
+        ),
+        // Deepwater Chieftain: Battlecry and Deathrattle: Get 1 (2) Deepwater Clans.
+        (
+            "BG35_143",
+            Script {
+                battlecry: Some(|c, me, _| give_n(c, me.side, "BG35_149", me.g() as usize)),
+                deathrattle: Some(|c, me| give_n(c, me.side, "BG35_149", me.g() as usize)),
+                ..E
+            },
+        ),
+        // Ambitious Recruit: Battlecry: Give a minion in your hand +6/+6 (+12/+12).
+        // (Improved by Tavern spells you've cast this turn!)
+        (
+            "BG37_864",
+            Script {
+                battlecry: Some(|c, me, _| {
+                    let cast = c
+                        .player_ref(me.side)
+                        .map_or(0, |p| p.stats.tavern_spells_cast_turn);
+                    let k = me.g().saturating_mul(6i32.saturating_add(cast));
+                    let cands: Vec<EntityId> = c
+                        .player_ref(me.side)
+                        .map(|p| {
+                            p.hand
+                                .iter()
+                                .filter(|h| h.item.as_minion().is_some())
+                                .map(|h| h.hid)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if let Some(&hid) = c.g.rng.pick(&cands) {
+                        c.buff(hid, k, k);
+                    }
+                }),
+                shown: Some(|c, sh| {
+                    let cast = c
+                        .player_ref(sh.side)
+                        .map_or(0, |p| p.stats.tavern_spells_cast_turn);
+                    let k = sh.g().saturating_mul(6i32.saturating_add(cast));
+                    vec![k, k]
+                }),
+                ..E
+            },
+        ),
+        // Gorloc Gardener: After you play 3 minions, get 1 (2) random Tier 3 Tavern spells. (3 left!)
+        (
+            "BG37_022",
+            Script {
+                on_event: Some(|c, me, e| {
+                    if let Event::Played { side, played, .. } = e
+                        && *side == me.side
+                        && played.source != me.eid
+                    {
+                        let fired = c.minion_mut(me.eid).is_some_and(|m| {
+                            m.counter += 1;
+                            if m.counter >= 3 {
+                                m.counter = 0;
+                                true
+                            } else {
+                                false
+                            }
+                        });
+                        if fired {
+                            for _ in 0..me.g() {
+                                if let Some(sp) = c.random_spell(|d| d.tier == 3) {
+                                    c.give_card(me.side, sp);
+                                }
+                            }
+                        }
+                    }
+                }),
+                listens: ev::PLAYED,
+                shown: Some(|_, sh| vec![3, 3, (3 - sh.counter()).max(0)]),
+                ..E
+            },
+        ),
+        // Bloodfin Scholar: At the end of your turn, cast a copy of the left-most Tavern spell
+        // in your hand (twice) (targets this if possible).
+        (
+            "BG37_023",
+            Script {
+                end_of_turn: Some(|c, me| {
+                    let found = c.player_ref(me.side).and_then(|p| {
+                        p.hand.iter().find_map(|h| match h.item {
+                            Item::Spell { card, data } if is_tavern_spell_instance(card, data) => {
+                                Some((card, data, (h.spell_bonus_atk, h.spell_bonus_hp)))
+                            }
+                            _ => None,
+                        })
+                    });
+                    let Some((sp_card, data, bonus)) = found else {
+                        return;
+                    };
+                    let spec = script(sp_card).map_or(TargetSpec::None, |s| s.spell_target);
+                    for _ in 0..me.g() {
+                        let target = if spec == TargetSpec::None {
+                            0
+                        } else {
+                            let legal = c.legal_targets(me.side, spec, 0);
+                            if legal.contains(&me.eid) {
+                                me.eid
+                            } else if let Some(&pick) = c.g.rng.pick(&legal) {
+                                pick
+                            } else {
+                                break;
+                            }
+                        };
+                        let opt = if db().get(sp_card).mech.has(crate::types::Mech::CHOOSE_ONE) {
+                            if c.g.rng.chance(1, 2) { 0 } else { 1 }
+                        } else {
+                            0
+                        };
+                        let prev = std::mem::replace(&mut c.hand_spell_bonus, bonus);
+                        c.cast_spell(me.side, sp_card, data, target, opt);
+                        c.hand_spell_bonus = prev;
+                    }
+                }),
+                ..E
+            },
+        ),
+        // Primitive Painter: After you play a card from Tier 3 or below, give your Murlocs +4/+4 (+8/+8).
+        (
+            "BG33_893",
+            Script {
+                on_event: Some(|c, me, e| {
+                    let ok = match e {
+                        Event::Played { side, played, .. } => {
+                            *side == me.side
+                                && played.source != me.eid
+                                && (1..=3).contains(&played.tier)
+                        }
+                        Event::SpellCast { side, card, .. } if c.cast_from_hand => {
+                            let t = db().get(*card).tier;
+                            *side == me.side && (1..=3).contains(&t)
+                        }
+                        _ => false,
+                    };
+                    if ok {
+                        for t in c.friendly_where(me.side, |m| m.is(Races::MURLOC)) {
+                            c.buff(t, 4 * me.g(), 4 * me.g());
+                        }
+                    }
+                }),
+                listens: ev::PLAYED | ev::SPELL_CAST,
+                ..E
+            },
+        ),
     ]
 }
 

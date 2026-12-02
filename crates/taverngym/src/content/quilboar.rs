@@ -152,12 +152,12 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                 ..E
             },
         ),
-        // Sanguine Champion: Battlecry and Deathrattle: Blood Gems give an extra +2/+1 (+4/+2).
+        // Sanguine Champion (Patch 37.2): Battlecry and Deathrattle: Blood Gems give an extra +1/+1 (+2/+2).
         (
             "BG23_017",
             Script {
-                battlecry: Some(|c, me, _| gem_bonus(c, me.side, 2 * me.g(), me.g())),
-                deathrattle: Some(|c, me| gem_bonus(c, me.side, 2 * me.g(), me.g())),
+                battlecry: Some(|c, me, _| gem_bonus(c, me.side, me.g(), me.g())),
+                deathrattle: Some(|c, me| gem_bonus(c, me.side, me.g(), me.g())),
                 ..E
             },
         ),
@@ -223,6 +223,177 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
         // Internal no-effect gem entities.
         ("BG20_GEM_No_Impact", E),
         ("BG20_GEM_No_Impact_No_Target", E),
+        // ------------------------------------------------------------------ Patch 37.2 Quilboar
+        // Moon-Bacon Jazzer: Battlecry: Your Blood Gems give an extra +1 (+2) Health this game.
+        (
+            "BG26_159",
+            Script {
+                battlecry: Some(|c, me, _| gem_bonus(c, me.side, 0, me.g())),
+                ..E
+            },
+        ),
+        // Bristleback Bully: Taunt. Deathrattle: Get 1 (2) Blood Gems that also give a Quilboar Taunt.
+        (
+            "BG35_432",
+            Script {
+                deathrattle: Some(|c, me| give_n(c, me.side, "BG20_GEM_Taunt", me.g() as usize)),
+                ..E
+            },
+        ),
+        // Prickly Piper: Deathrattle: Your Blood Gems give an extra +1 (+2) Attack this game.
+        (
+            "BG26_160",
+            Script {
+                deathrattle: Some(|c, me| gem_bonus(c, me.side, me.g(), 0)),
+                ..E
+            },
+        ),
+        // Tenacious Thorn-witch: Mission: Once 8 spells are cast on this, your Blood Gems give an
+        // extra +2/+3 (+4/+6) this game. (8 left!)
+        (
+            "BG37_037",
+            Script {
+                on_event: Some(|c, me, e| {
+                    if aimed_at_me(c, me, e) && c.advance_mission(me.side, me.eid, 1, 8) {
+                        gem_bonus(c, me.side, 2 * me.g(), 3 * me.g());
+                    }
+                }),
+                listens: ev::SPELL_CAST,
+                shown: Some(|_, sh| vec![8, 2 * sh.g(), 3 * sh.g(), (8 - sh.counter()).max(0)]),
+                ..E
+            },
+        ),
+        // Redtusk Thornraiser: At the end of your turn, get 1 (2) Blood Gems that also give a Quilboar Reborn.
+        (
+            "BG35_433",
+            Script {
+                end_of_turn: Some(|c, me| give_n(c, me.side, "BG20_GEM_Reborn", me.g() as usize)),
+                ..E
+            },
+        ),
+        // Brutal Bristlethorn: After you spend 5 Gold, gain 1 (2) random Bonus Keywords until next turn. (5 left!)
+        (
+            "BG37_038",
+            Script {
+                on_event: Some(|c, me, e| {
+                    let Event::GoldSpent { side, amount } = e else {
+                        return;
+                    };
+                    if *side != me.side || *amount <= 0 {
+                        return;
+                    }
+                    let total = c.counter_perm(me.side, me.eid, *amount);
+                    let fired = total / 5;
+                    if fired > 0 {
+                        c.counter_perm(me.side, me.eid, -5 * fired);
+                        for _ in 0..(fired * me.g()) {
+                            let have = c.minion(me.eid).map_or(Kw::NONE, |m| m.kw);
+                            let missing: Vec<Kw> =
+                                BONUS_KWS.iter().copied().filter(|k| !have.has(*k)).collect();
+                            let pool = if missing.is_empty() {
+                                BONUS_KWS.to_vec()
+                            } else {
+                                missing
+                            };
+                            if let Some(&k) = c.g.rng.pick(&pool) {
+                                c.give_kw_temp(me.eid, k);
+                            }
+                        }
+                    }
+                }),
+                listens: ev::GOLD_SPENT,
+                shown: Some(|_, sh| vec![5, (5 - sh.counter()).max(0)]),
+                ..E
+            },
+        ),
+        // Three Lil' Quilboar: Deathrattle: This plays 3 (6) Blood Gems on all your Quilboar.
+        (
+            "BG26_867",
+            Script {
+                deathrattle: Some(|c, me| {
+                    for t in c.friendly_where(me.side, |m| m.is(Races::QUILBOAR)) {
+                        gems_on(c, me.side, t, 3 * me.g());
+                    }
+                }),
+                ..E
+            },
+        ),
+        // Voidtouched Geopriestess: Whenever a friendly minion gains a Bonus Keyword,
+        // this plays 2 (4) Blood Gems on all your minions.
+        (
+            "BG37_034",
+            Script {
+                on_event: Some(|c, me, e| {
+                    if matches!(e, Event::BonusKeywordGained { side, .. } if *side == me.side) {
+                        for t in c.friendly(me.side) {
+                            gems_on(c, me.side, t, 2 * me.g());
+                        }
+                    }
+                }),
+                listens: ev::BONUS_KW_GAINED,
+                ..E
+            },
+        ),
+        // Dauntless Adventurer: Battlecry: This plays 2 (4) Blood Gems on a friendly Quilboar.
+        // (Improved by each different Bonus Keyword in your warband!)
+        (
+            "BG37_035",
+            Script {
+                battlecry: Some(|c, me, t| {
+                    if t == 0 {
+                        return;
+                    }
+                    let n = me
+                        .g()
+                        .saturating_mul(2i32.saturating_add(distinct_bonus_keywords(c, me.side)));
+                    gems_on(c, me.side, t, n);
+                }),
+                battlecry_target: TargetSpec::FriendlyRace(Races::QUILBOAR),
+                shown: Some(|c, sh| {
+                    let n = sh
+                        .g()
+                        .saturating_mul(2i32.saturating_add(distinct_bonus_keywords(c, sh.side)));
+                    vec![n]
+                }),
+                ..E
+            },
+        ),
+        // Bloodsnout Warlord: Whenever a friendly Rally minion attacks, this plays 3 (6) Blood Gems on all your minions.
+        (
+            "BG33_884",
+            Script {
+                on_event: Some(|c, me, e| {
+                    if let Event::Attacks { side, attacker, .. } = e
+                        && *side == me.side
+                        && c.minion(*attacker)
+                            .is_some_and(|m| crate::script::minion_has(m, crate::script::Hook::Rally))
+                    {
+                        for t in c.friendly(me.side) {
+                            gems_on(c, me.side, t, 3 * me.g());
+                        }
+                    }
+                }),
+                listens: ev::ATTACKS,
+                ..E
+            },
+        ),
+        // Earthsong Shaman: Windfury. At the end of your turn, this plays 1 (2) Blood Gems on your
+        // minions. Repeat for each Bonus Keyword this has.
+        (
+            "BG35_431",
+            Script {
+                end_of_turn: Some(|c, me| {
+                    let k = c
+                        .minion(me.eid)
+                        .map_or(0, |m| BONUS_KWS.iter().filter(|kw| m.has(**kw)).count() as i32);
+                    let total = me.g().saturating_mul(1 + k);
+                    for t in c.friendly(me.side) {
+                        gems_on(c, me.side, t, total);
+                    }
+                }),
+                ..E
+            },
+        ),
     ]
 }
 

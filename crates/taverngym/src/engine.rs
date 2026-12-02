@@ -538,6 +538,8 @@ pub struct Ctx<'g> {
     pub rewind: Option<(Side, i32, i32)>,
     /// A Polarizing Beatboxer echo Magnetization is resolving (no further echoes).
     pub echo_magnetize: bool,
+    /// Exact item snapshot of the card currently being discarded (for Event::Discarded listeners).
+    pub last_discarded_item: Option<Item>,
     /// The side that attacks first this combat: it also resolves first at Start of Combat, for
     /// simultaneous deaths and for queued summons.
     pub first: Side,
@@ -656,6 +658,7 @@ impl<'g> Ctx<'g> {
             hero_hit_by: None,
             storm_offer: false,
             hand_spell_bonus: (0, 0),
+            last_discarded_item: None,
             stack_floor: crate::guard::floor(),
             trail: [(0, 0); crate::guard::TRAIL],
             trail_n: 0,
@@ -4462,6 +4465,23 @@ impl<'g> Ctx<'g> {
                     p.hand
                         .iter()
                         .filter(|h| crate::recruit::discardable(h))
+                        .map(|h| h.hid)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            TargetSpec::HandStatSpell => self
+                .player_ref(side)
+                .map(|p| {
+                    p.hand
+                        .iter()
+                        .filter(|h| {
+                            matches!(
+                                h.item,
+                                Item::Spell { card, data }
+                                    if crate::content::is_tavern_spell_instance(card, data)
+                                        && db().get(card).gives_stats
+                            )
+                        })
                         .map(|h| h.hid)
                         .collect()
                 })

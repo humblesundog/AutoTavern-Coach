@@ -75,6 +75,8 @@ pub enum TargetSpec {
     AnyNonGolden,
     /// A card in the owner's hand (discard costs).
     Hand,
+    /// A Tavern spell in the owner's hand that gives stats (Squirky BG37_862).
+    HandStatSpell,
     /// Friendly board minion that has the given hook (Battlecry / Rally / Deathrattle).
     FriendlyHas(Hook),
     /// Friendly or tavern minion of tier <= n (Duplicating Lens).

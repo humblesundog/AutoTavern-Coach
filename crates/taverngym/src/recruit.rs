@@ -2794,8 +2794,10 @@ pub fn discard_effects(ctx: &mut Ctx, side: Side, h: HandCard) {
     let name = &db().get(card).name;
     let who = ctx.who(side);
     ctx.g.log(|| format!("{who} discards {name}"));
+    let prev_discard = ctx.last_discarded_item.replace(h.item.clone());
     crate::content::on_discard(ctx, side, card);
     ctx.emit(Event::Discarded { side, card });
+    ctx.last_discarded_item = prev_discard;
     if let Item::Minion(m) = &h.item {
         crate::content::writhing_tentacles(ctx, side, m);
     }

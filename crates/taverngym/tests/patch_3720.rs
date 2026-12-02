@@ -491,3 +491,62 @@ fn m3a_batch4_beasts_and_dragons() {
     play_last(&mut g, 0);
     assert_eq!(g.players[0].board[1].activations, 0);
 }
+
+#[test]
+fn m3a_batch5_murlocs_pirates_quilboar_and_neutrals() {
+    // 1. Squirky buffs a stat-giving Tavern spell in hand (+3/+3) and applies when cast.
+    let mut g = game(37250);
+    set_board(&mut g, 0, &["BG37_862", "BG37_400"]);
+    give(&mut g, 0, "BG28_810"); // Tavern Coin (non-stat spell -> not targetable)
+    give(&mut g, 0, "BG28_897"); // Tavern Dish Banana (gives_stats = true -> targetable!)
+    g.apply(0, Action::Activate(0)).unwrap();
+    let Some(Pending::Target { options, .. }) = g.players[0].pending.last() else {
+        panic!("expected HandStatSpell target choice")
+    };
+    assert_eq!(options.len(), 1);
+    g.apply(0, Action::Choose(0)).unwrap();
+    assert_eq!(g.players[0].hand[1].spell_bonus_atk, 3);
+    cast_on(&mut g, 0, 1); // Banana (+2/+2) + Squirky (+3/+3) = +5/+5 on 2/3 Patron Gatherer -> 7/8!
+    assert_eq!(stats(&g, 0)[1], (7, 8));
+
+    // 2. Cut-rate Crewman costs 2 and triggers Freedom Fighter (+4/+4 to Pirates).
+    let mut g = game(37251);
+    set_board(&mut g, 0, &["BG37_033"]); // Freedom Fighter 6/6
+    g.players[0].gold = 5;
+    g.players[0].shop.clear();
+    let crew = minion(&mut g, 0, "BG37_238");
+    g.players[0]
+        .shop
+        .push(taverngym::state::ShopSlot::new(crew.eid, Item::Minion(crew)));
+    g.apply(0, Action::Buy(0)).unwrap();
+    assert_eq!(g.players[0].gold, 3, "Cut-rate Crewman costs 2");
+    assert_eq!(stats(&g, 0)[0], (10, 10), "Freedom Fighter buffed Pirates +4/+4");
+
+    // 3. Sin'dorei Straight Shot 37.2 removes ALL Bonus Keywords (including Resilient & Divine Shield).
+    let mut g = game(37252);
+    set_board(&mut g, 0, &["BG25_016"]);
+    set_board(&mut g, 1, &["BG37_008"]); // Taunt + Resilient
+    g.players[1].board[0].give(Kw::DIVINE_SHIELD);
+    g.players[1].board[0].set_stats(1, 30);
+    {
+        let mut c = combat_ctx(&mut g);
+        let a = c.boards[0][0].eid;
+        let d = c.boards[1][0].eid;
+        attack_now(&mut c, 0, a);
+        let dm = c.minion(d).unwrap();
+        assert!(!dm.has(Kw::TAUNT) && !dm.has(Kw::RESILIENT) && !dm.has(Kw::DIVINE_SHIELD));
+    }
+
+    // 4. Patron Gatherer completes Mission when 7th minion is summoned, buffing permanently.
+    let mut g = game(37253);
+    set_board(
+        &mut g,
+        0,
+        &["BG37_400", "BG37_400", "BG37_400", "BG37_400", "BG37_400", "BG37_400"],
+    );
+    give(&mut g, 0, "BG37_400");
+    play_last(&mut g, 0);
+    // All 6 existing + the 7th Patron Gatherer complete! (7 * (+2/+1) = +14/+7 -> 16/10 each!)
+    assert!(g.players[0].board.iter().all(|m| m.mission_done));
+    assert_eq!(stats(&g, 0)[0], (2 + 14, 3 + 7));
+}
