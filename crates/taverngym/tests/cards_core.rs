@@ -175,6 +175,7 @@ fn timewarp_purchase_pauses_board_even_when_it_automatically_closes_the_visit() 
             options,
             chronum: 2,
             major: true,
+            lock_gold: 0,
         });
         g.apply(0, Action::Choose(0)).unwrap();
         assert_eq!(stats(&g, 0), before);

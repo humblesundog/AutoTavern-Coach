@@ -108,17 +108,19 @@ impl Kw {
     pub const IMMUNE: Kw = Kw(1 << 10);
     /// Takes no damage while attacking (Invulnerability gift).
     pub const IMMUNE_ATTACKING: Kw = Kw(1 << 11);
+    /// Takes half damage when attacked, rounded up (Patch 37.2; replaces Stealth in Bonus pool).
+    pub const RESILIENT: Kw = Kw(1 << 12);
 
-    /// The "Bonus Keywords" set: Taunt, Divine Shield, Reborn, Venomous, Windfury, Stealth.
+    /// The "Bonus Keywords" set (Patch 37.2): Taunt, Divine Shield, Reborn, Venomous, Windfury, Resilient.
     pub const BONUS: [Kw; 6] = [
         Kw::TAUNT,
         Kw::DIVINE_SHIELD,
         Kw::REBORN,
         Kw::VENOMOUS,
         Kw::WINDFURY,
-        Kw::STEALTH,
+        Kw::RESILIENT,
     ];
-    pub const NAMES: [&'static str; 12] = [
+    pub const NAMES: [&'static str; 13] = [
         "TAUNT",
         "DIVINE_SHIELD",
         "WINDFURY",
@@ -131,6 +133,7 @@ impl Kw {
         "CLEAVE",
         "IMMUNE",
         "IMMUNE_ATTACKING",
+        "RESILIENT",
     ];
 
     pub fn from_name(s: &str) -> Kw {
@@ -184,6 +187,7 @@ impl Mech {
     pub const AURA: Mech = Mech(1 << 8);
     pub const MAGNETIC: Mech = Mech(1 << 9);
     pub const ACTIVATE: Mech = Mech(1 << 10);
+    pub const MISSION: Mech = Mech(1 << 11);
 
     pub fn from_name(s: &str) -> Mech {
         match s {
@@ -197,6 +201,7 @@ impl Mech {
             "DISCOVER" => Mech::DISCOVER,
             "AURA" => Mech::AURA,
             "MAGNETIC" => Mech::MAGNETIC,
+            "BACON_MISSION" => Mech::MISSION,
             _ => Mech(0),
         }
     }

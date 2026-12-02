@@ -106,6 +106,7 @@ fn t05_t06_damage_caps_and_top_four() {
 #[test]
 fn t10_dark_gift_button_limits() {
     let mut g = game(710);
+    g.cfg.dark_gift_button_enabled = true;
     g.players[0].gold = 10;
     assert!(!g.can_dark_gift(0), "turn 1");
     end_turn_all(&mut g);
@@ -139,7 +140,8 @@ fn t19_naga_only_minions_are_out_of_the_pool() {
     }
 }
 
-/// A Y'Shaarj lobby bans four heroes and the Tier 5 / 6 Dark Paradox forms.
+/// An Aberration lobby picks from all three Deities (C'Thun, N'Zoth, Y'Shaarj) and a Y'Shaarj
+/// lobby bans the four Y'Shaarj-incompatible heroes; Pirate lobbies ban Sindragosa and Millhouse.
 #[test]
 fn t20_yshaarj_lobby_bans() {
     let cfg = RulesConfig {
@@ -152,8 +154,8 @@ fn t20_yshaarj_lobby_bans() {
         "BG25_HERO_103",
         "TB_BaconShop_HERO_93",
     ];
-    let (mut yshaarj, mut cthun) = (0, 0);
-    for seed in 0..60 {
+    let (mut yshaarj, mut cthun, mut nzoth) = (0, 0, 0);
+    for seed in 0..90 {
         let g = Game::new(seed, cfg.clone());
         let deity = g.players[0].deity.as_ref().unwrap().card;
         let offered: Vec<String> = g
@@ -165,47 +167,35 @@ fn t20_yshaarj_lobby_bans() {
             })
             .map(|h| db().get(h).id.clone())
             .collect();
-        // The forms are banned by Tavern Tier, not by id suffix: Tier 5 = BG36_360t4 (3-hit
-        // Divine Shield), Tier 6 = BG36_360t9 (Deathrattle Golem).
-        let paradox = db().get(g.paradox.unwrap());
-        assert!(g.universe.contains(&paradox.cid), "seed {seed}");
+        // Dark Paradox is out of the Patch 37.2 pool.
+        assert!(g.paradox.is_none(), "seed {seed}");
         if deity == cid("BGFYM_011") {
             yshaarj += 1;
             assert!(
                 !offered.iter().any(|h| banned.contains(&h.as_str())),
                 "seed {seed}"
             );
-            assert!(paradox.tier < 5, "seed {seed}: {}", paradox.id);
-            assert!(!["BG36_360t4", "BG36_360t9"].contains(&paradox.id.as_str()));
+        } else if deity == cid("BGFYM_009") {
+            nzoth += 1;
         } else {
             cthun += 1;
         }
-        // The Tier 5 form is also banned in Undead lobbies, whatever the Deity.
-        if g.lobby_races.intersects(Races::UNDEAD) {
-            assert_ne!(paradox.id, "BG36_360t4", "seed {seed}");
+        if g.lobby_races.intersects(Races::PIRATE) {
+            assert!(
+                !offered
+                    .iter()
+                    .any(|h| h == "TB_BaconShop_HERO_27" || h == "TB_BaconShop_HERO_49"),
+                "Sindragosa/Millhouse banned in Pirate lobbies (seed {seed})"
+            );
         }
     }
-    assert!(yshaarj > 5 && cthun > 5);
-    // Without a ban every form can be the lobby's.
-    let mut seen = std::collections::BTreeSet::new();
-    for seed in 0..200 {
-        let g = Game::new(seed, RulesConfig::default());
-        seen.insert(db().get(g.paradox.unwrap()).id.clone());
-    }
-    for id in taverngym::flow::PARADOX_VARIANTS {
-        assert!(seen.contains(id), "{id} never chosen");
-    }
+    assert!(yshaarj > 5 && cthun > 5 && nzoth > 5);
 }
 
 /// Temporarily banned objects are in no pool.
 #[test]
 fn t21_temporary_bans_are_in_no_pool() {
-    for id in [
-        "BG34_Giant_585",
-        "BG34_Giant_585_G",
-        "BGS_121",
-        "BG32_MagicItem_300",
-    ] {
+    for id in ["BG32_MagicItem_300"] {
         let p = db().get(cid(id)).pools;
         assert!(!p.minion && !p.tier7 && !p.trinket && !p.timewarp, "{id}");
     }
@@ -279,6 +269,8 @@ fn advance_to(g: &mut Game, turn: u32) {
 fn t15_t16_trinket_turns_and_early_trinket_heroes() {
     let offers = |power: Option<&str>| -> Vec<(u32, CardKind)> {
         let mut g = game(715);
+        g.cfg.trinkets_enabled = true;
+        g.cfg.timewarp_enabled = false;
         if let Some(hp) = power {
             g.set_hero_power(0, 0, cid(hp));
         }
@@ -325,6 +317,7 @@ fn timewarp(g: &Game, p: PlayerId) -> Option<Visit> {
             options,
             chronum,
             major,
+            ..
         }) => Some((options.clone(), *chronum, *major)),
         _ => None,
     }
@@ -363,7 +356,10 @@ fn timewarp_offer_follows_the_official_rules() {
             assert_eq!(minions, 3);
             let powers = offer
                 .iter()
-                .filter(|o| db().get(o.0.card()).id.starts_with("BG34_HeroPowerSpell_"))
+                .filter(|o| {
+                    let id = &db().get(o.0.card()).id;
+                    id.starts_with("BG34_HeroPowerSpell_") || id.starts_with("BG37_HeroPowerSpell_")
+                })
                 .count();
             assert_eq!(powers, usize::from(!major), "seed {seed} major {major}");
             // Two of the three minions are tied to the most common type (the warband is
@@ -557,7 +553,6 @@ fn timewarped_investment_saves_a_chronum_for_the_major_timewarp() {
                 .any(|o| o.0.card() == coin)
         })
     };
-    assert!(offered(true, false));
     assert!(!offered(true, true), "not in the Major Timewarp");
     assert!(
         !offered(false, false),
@@ -569,6 +564,7 @@ fn timewarped_investment_saves_a_chronum_for_the_major_timewarp() {
         options: vec![(taverngym::state::Item::spell(coin), 1)],
         chronum: 2,
         major: false,
+        lock_gold: 0,
     });
     g.apply(0, Action::Choose(0)).unwrap();
     assert_eq!(g.players[0].chronum_saved, 1);

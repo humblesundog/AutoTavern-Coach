@@ -276,6 +276,9 @@ def main() -> None:
             and cid not in EXCLUDED_TIMEWARP_IDS
         ):
             target_timewarp.add(cid)
+            gdbf = c.get("battlegroundsPremiumDbfId")
+            if gdbf and gdbf in en_by_dbf:
+                target_timewarp.add(en_by_dbf[gdbf]["id"])
 
     # Identify exact new solo cards to append (sorted by id, preserving 0..old_count-1)
     new_ids: list[str] = []

@@ -23,7 +23,7 @@ const INVESTMENT: &str = "BG34_Treasure_300";
 
 /// Timewarp "Power of X" spells (a second Hero Power; Minor Timewarp only).
 fn is_power(d: &CardDef) -> bool {
-    d.id.starts_with("BG34_HeroPowerSpell_")
+    d.id.starts_with("BG34_HeroPowerSpell_") || d.id.starts_with("BG37_HeroPowerSpell_")
 }
 
 /// Card-specific offer conditions (Developer Insight).
@@ -119,6 +119,11 @@ fn eligible(c: &mut Ctx, side: Side, major: bool) -> (Vec<&'static CardDef>, Rac
     let most = c.g.rng.pick(&tied).copied().unwrap_or(Races::NONE);
     in_types = in_types.union(most);
     let warband = c.boards[side].len();
+    let t1_open = c.g.turn == 1 && warband == 0 && c.hand_minions(side).is_empty();
+    if t1_open {
+        // Eternus Turn 1 Major Timewarp: no board/hand yet, so all lobby types are eligible.
+        in_types = lobby;
+    }
     let powers = c.g.players[p].powers.len();
     let owned: Vec<CardId> = c.g.players[p].power_cards().collect();
 
@@ -126,6 +131,13 @@ fn eligible(c: &mut Ctx, side: Side, major: bool) -> (Vec<&'static CardDef>, Rac
         .iter()
         .filter(|d| d.pools.timewarp && d.normal.is_none() && d.tier == tier)
         .filter(|d| all || script(d.cid).is_some())
+        .filter(|d| {
+            // Exclude immediate CAST_ON_BUY spells from Eternus's Turn 1 locked visit so all bought
+            // cards enter hand locked until 45 Gold is spent.
+            !t1_open
+                || d.kind == CardKind::Minion
+                || !script(d.cid).is_some_and(|s| s.has_flag(flag::CAST_ON_BUY))
+        })
         .filter(|d| {
             // One and the same type must be in the lobby and one the player is in.
             d.tw_types.is_none() || d.tw_types.intersects(Races(lobby.0 & in_types.0))
@@ -324,6 +336,11 @@ pub fn offer(c: &mut Ctx, side: Side, major: bool) -> Vec<(Item, i32)> {
 
 /// Visit the Timewarped Tavern: the choice opens on top of the player's pending stack.
 pub fn open(c: &mut Ctx, side: Side, major: bool) {
+    open_locked(c, side, major, 0);
+}
+
+/// Visit the Timewarped Tavern with optional Gold lock on bought cards (Eternus: `lock_gold = 45`).
+pub fn open_locked(c: &mut Ctx, side: Side, major: bool, lock_gold: i32) {
     let Some(p) = c.owner[side] else { return };
     let options = offer(c, side, major);
     if options.is_empty() {
@@ -347,6 +364,7 @@ pub fn open(c: &mut Ctx, side: Side, major: bool) {
         options,
         chronum,
         major,
+        lock_gold,
     });
 }
 
@@ -354,15 +372,19 @@ pub fn open(c: &mut Ctx, side: Side, major: bool) {
 /// else goes to the hand, waiting for space if it is full (the real hand limit grows
 /// temporarily). The hand, board and Hero Power "do not function" there: no buy triggers.
 pub fn bought(c: &mut Ctx, side: Side, item: Item) {
+    bought_ex(c, side, item, 0);
+}
+
+pub fn bought_ex(c: &mut Ctx, side: Side, item: Item, lock_gold: i32) {
     // The purchase itself stays inside the visit even if the final choice popped its menu.
     let old = std::mem::replace(&mut c.timewarp_purchase[side], true);
-    bought_inner(c, side, item);
+    bought_inner(c, side, item, lock_gold);
     // Also consume direct stat writes before the final purchase resumes reactions.
     c.mishmash_sync(side);
     c.timewarp_purchase[side] = old;
 }
 
-fn bought_inner(c: &mut Ctx, side: Side, item: Item) {
+fn bought_inner(c: &mut Ctx, side: Side, item: Item, lock_gold: i32) {
     let Some(p) = c.owner[side] else { return };
     let card = item.card();
     let name = &db().get(card).name;
@@ -373,12 +395,18 @@ fn bought_inner(c: &mut Ctx, side: Side, item: Item) {
         c.cast_spell(side, card, 0, 0, 0);
         return;
     }
-    if c.g.cfg.experimental_mode {
-        c.add_timewarp_purchase(side, item);
+    let hid = if c.g.cfg.experimental_mode {
+        c.add_timewarp_purchase(side, item)
     } else if c.g.players[p].hand.len() >= c.g.cfg.hand_size {
         c.g.players[p].hand_queue.push(item);
+        None
     } else {
-        c.add_to_hand(side, item);
+        c.add_to_hand(side, item)
+    };
+    if lock_gold > 0
+        && let Some(hid) = hid
+    {
+        crate::content::hold_in_hand(c, side, hid, lock_gold);
     }
 }
 

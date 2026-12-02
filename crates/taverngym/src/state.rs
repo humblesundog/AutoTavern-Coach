@@ -63,8 +63,11 @@ pub struct Minion {
     pub pool_parts: Vec<(CardId, u8)>,
     /// Playing this (golden) minion from hand grants a Triple Reward.
     pub triple_reward: bool,
-    /// Generic per-instance script counter ("improve this", countdowns).
+    /// Generic per-instance script counter ("improve this", countdowns, Mission progress).
     pub counter: i32,
+    /// Whether this minion's one-time Mission has been completed (Patch 37.2).
+    #[serde(default)]
+    pub mission_done: bool,
     /// State of this minion's Dark Gift (Steady Growth stage, Affinity / Replication turns).
     #[serde(default)]
     pub gift_data: i32,
@@ -151,6 +154,7 @@ impl Minion {
             pool_parts: Vec::new(),
             triple_reward: d.is_golden(),
             counter: 0,
+            mission_done: false,
             gift_data: 0,
             first_play_reward_used: false,
             pbonus_atk: 0,
@@ -444,6 +448,11 @@ pub struct HandCard {
     /// Tier (Faelin).
     #[serde(default)]
     pub held_gold: i32,
+    /// Per-card extra stats granted to a stat-giving Tavern spell in hand (Squirky BG37_862).
+    #[serde(default)]
+    pub spell_bonus_atk: i32,
+    #[serde(default)]
+    pub spell_bonus_hp: i32,
 }
 
 /// The most Secrets a player can have in play (a rule of the game; the observation has a
@@ -483,6 +492,9 @@ pub struct ShopSlot {
     /// Buy price override for this card (Chillmere Mosaic: "They cost (1)").
     #[serde(default)]
     pub price: Option<i32>,
+    /// Per-slot cost reduction applied to both minions and spells (Hostile Haggler, Crooked Banker).
+    #[serde(default)]
+    pub discount: i32,
     /// Kept from last turn by a Freeze: not a new card of the turn-start refill (effects
     /// that act on the cards a Refresh brought in skip it).
     #[serde(default)]
@@ -501,6 +513,7 @@ impl ShopSlot {
             item,
             frozen: false,
             price: None,
+            discount: 0,
             kept: false,
             filled: false,
         }
@@ -616,6 +629,26 @@ pub struct PlayerStats {
     /// Cards played this turn (reset at turn start).
     pub cards_played_turn: i32,
     pub minions_played_turn: i32,
+    /// Minions bought from the Tavern this turn (Vanessa the Ringleader BG37_HERO_300p).
+    #[serde(default)]
+    pub minions_bought_turn: i32,
+    /// "Your Beasts have +X/+Y this game (wherever they are)" (37.2 Goldrinn / Blessing / Moonbeast).
+    #[serde(default)]
+    pub beasts_atk: i32,
+    #[serde(default)]
+    pub beasts_hp: i32,
+    /// Total damage your hero has taken this game, combat and recruit (Pain Promoter BG37_007).
+    #[serde(default)]
+    pub hero_damage_taken: i32,
+    /// Ancestral Automatons summoned this game (BG_TTN_401).
+    #[serde(default)]
+    pub automaton_summons: i32,
+    /// Times Growing Ooze (BG36_305) was discarded this game ("Improve future Growing Oozes").
+    #[serde(default)]
+    pub growing_ooze_bonus: i32,
+    /// Next N Battlecry minions bought cost (1) less (Future Fighter BG37_009).
+    #[serde(default)]
+    pub battlecry_discount_left: i32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -699,6 +732,10 @@ pub enum Pending {
         options: Vec<(Item, i32)>,
         chronum: i32,
         major: bool,
+        /// If > 0, cards bought in this visit are locked in hand until this much Gold is spent
+        /// (Eternus BG37_HERO_301p: 45).
+        #[serde(default)]
+        lock_gold: i32,
     },
 }
 

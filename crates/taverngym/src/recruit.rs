@@ -1044,11 +1044,13 @@ impl Ctx<'_> {
             self.cast_from_hand,
             self.cast_card,
             self.cast_hid,
+            self.hand_spell_bonus,
         );
         self.cast_src = h.src;
         self.cast_hid = hid;
         self.cast_from_hand = true;
         self.cast_card = Some(card);
+        self.hand_spell_bonus = (h.spell_bonus_atk, h.spell_bonus_hp);
         // Cast times are fixed when the card is played (before this play counts).
         for _ in 0..times {
             self.cast_spell(side, card, data, target, opt);
@@ -1058,6 +1060,7 @@ impl Ctx<'_> {
             self.cast_from_hand,
             self.cast_card,
             self.cast_hid,
+            self.hand_spell_bonus,
         ) = prev;
     }
 
@@ -1522,7 +1525,13 @@ impl Game {
                 {
                     return Some((0, false, Some(totem)));
                 }
-                let mut price = s.price.unwrap_or_else(|| self.minion_price(p));
+                let mut price = s.price.unwrap_or_else(|| {
+                    if m.is_card_id(crate::cardid!("BG37_238")) {
+                        2
+                    } else {
+                        self.minion_price(p)
+                    }
+                });
                 // Electrode Attractor: Magnetic Mechs cost (2).
                 if m.is(Races::MECH)
                     && m.has(Kw::MAGNETIC)
@@ -1530,6 +1539,22 @@ impl Game {
                 {
                     price = 2;
                 }
+                // Patch 37.2 discounts: Future Fighter (next Battlecry -1), Timewarped Future
+                // Fighter (Battlecry -1/-2), and per-slot discounts (Hostile Haggler / Crooked Banker).
+                if db().get(card).mech.has(Mech::BATTLECRY) {
+                    if pl.stats.battlecry_discount_left > 0 {
+                        price -= 1;
+                    }
+                    let tw_ff = crate::cardid!("BG37_Giant_402");
+                    let aura: i32 = pl
+                        .board
+                        .iter()
+                        .filter(|x| x.is_card_id(tw_ff))
+                        .map(|x| if x.golden { 2 } else { 1 })
+                        .sum();
+                    price -= aura;
+                }
+                price = (price - s.discount).max(0);
                 // Pilgrimp Sticker: one Demon each turn costs Health.
                 let pilgrimp = crate::cardid!("BG32_MagicItem_821");
                 if m.is(Races::DEMON)
@@ -1551,7 +1576,19 @@ impl Game {
                 Some((price, health || crate::content::sargeras_ready(pl), None))
             }
             Item::Spell { .. } => {
-                let price = self.spell_price(p, card);
+                let mut price = self.spell_price(p, card);
+                // Timewarped Concierge: Tavern spells that give stats cost (1) / (2) less.
+                if db().get(card).gives_stats && crate::content::is_tavern_spell(card) {
+                    let conc = crate::cardid!("BG37_Giant_231");
+                    let aura: i32 = pl
+                        .board
+                        .iter()
+                        .filter(|x| x.is_card_id(conc))
+                        .map(|x| if x.golden { 2 } else { 1 })
+                        .sum();
+                    price -= aura;
+                }
+                price = (price - s.discount).max(0);
                 // Bazaar Sticker: one Tavern spell each turn costs Health.
                 let bazaar = crate::cardid!("BG32_MagicItem_822");
                 if crate::content::is_tavern_spell(card)
@@ -1768,6 +1805,12 @@ impl Game {
                 pl.stats.cards_bought += 1;
                 if is_minion {
                     pl.stats.minions_bought += 1;
+                    pl.stats.minions_bought_turn += 1;
+                    if db().get(card).mech.has(Mech::BATTLECRY)
+                        && pl.stats.battlecry_discount_left > 0
+                    {
+                        pl.stats.battlecry_discount_left -= 1;
+                    }
                 } else if crate::content::is_tavern_spell(card) {
                     pl.stats.spell_discount_next = 0;
                 }
@@ -2251,7 +2294,8 @@ impl Game {
 
     pub fn can_dark_gift(&self, p: PlayerId) -> bool {
         let pl = &self.players[p];
-        self.turn >= self.cfg.dark_gift_unlock_turn
+        self.cfg.dark_gift_button_enabled
+            && self.turn >= self.cfg.dark_gift_unlock_turn
             && pl.dark_gift_uses < self.cfg.dark_gift_uses
             && !pl.dark_gift_used_turn
             && pl.gold >= self.cfg.dark_gift_cost
@@ -2433,6 +2477,7 @@ impl Game {
                 mut options,
                 mut chronum,
                 major,
+                lock_gold,
             } => {
                 let bought = (i < options.len()).then(|| options.remove(i));
                 if let Some((_, cost)) = &bought {
@@ -2450,6 +2495,7 @@ impl Game {
                         options,
                         chronum,
                         major,
+                        lock_gold,
                     });
                 } else {
                     // Unspent Chronum is lost (only Timewarped Investment carries one over).
@@ -2457,7 +2503,7 @@ impl Game {
                 }
                 if let Some((item, _)) = bought {
                     self.with_recruit(p, |ctx| {
-                        crate::content::timewarp::bought(ctx, 0, item);
+                        crate::content::timewarp::bought_ex(ctx, 0, item, lock_gold);
                         ctx.check_triples(0);
                         ctx.resolve_deaths();
                     });

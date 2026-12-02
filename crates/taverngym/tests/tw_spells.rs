@@ -159,6 +159,7 @@ fn trainee_strike_oil_and_armor_stash() {
         options: vec![(Item::spell(cid("BG34_Treasure_934")), 1)],
         chronum: 2,
         major: true,
+        lock_gold: 0,
     });
     g.apply(0, Action::Choose(0)).unwrap();
     assert_eq!(g.players[0].armor, armor + 10);

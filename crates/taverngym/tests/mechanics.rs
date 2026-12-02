@@ -414,6 +414,7 @@ fn the_action_cap_can_differ_by_turn() {
 #[test]
 fn dark_gift_offers_distinct_gifts() {
     let mut g = game(13);
+    g.cfg.dark_gift_button_enabled = true;
     // Fast-forward to turn 3 with bots.
     while g.turn < 3 {
         for p in 0..8 {
@@ -655,21 +656,13 @@ fn pool_tag_rule_excludes_rot_hide_gnoll_by_default() {
                 .contains(&gnoll)
         );
     }
-    let lax = RulesConfig {
-        strict_pool_tag: false,
-        ..RulesConfig::default()
-    };
-    let found = (0..20).any(|seed| Game::new(seed, lax.clone()).universe.contains(&gnoll));
-    assert!(
-        found,
-        "with strict_pool_tag=false the gnoll appears in Undead lobbies"
-    );
-    // Only the non-standard tag is dropped: every other current candidate stays eligible.
+    // In Patch 37.2 Rot Hide Gnoll is excluded from the pool (pool_tag 2 -> not in pools.minion),
+    // and all 238 active pool minions carry pool_tag <= 1.
     let eligible = db()
         .iter()
         .filter(|c| c.pools.minion && c.pool_tag <= 1)
         .count();
-    assert_eq!(eligible, 244, "245 bundle candidates minus Rot Hide Gnoll");
+    assert_eq!(eligible, 238, "238 active solo pool minions in 37.2");
     let excl = RulesConfig {
         excluded_cards: vec!["BG25_001".into()],
         ..RulesConfig::default()
@@ -2195,6 +2188,8 @@ fn golden_pirates() {
         combined: false,
         held: false,
         held_gold: 0,
+        spell_bonus_atk: 0,
+        spell_bonus_hp: 0,
     });
     play_last(&mut g, 0); // play the golden Laureate
     let x = g.players[0].hand[0].item.as_minion().unwrap();
@@ -3081,24 +3076,8 @@ fn hero_offer_policy() {
                 _ => vec![],
             })
             .collect();
-        // Drest'agath is an Aberration-subset hero (tag 4757): guaranteed only when the
-        // lobby has Aberrations.
-        let aberrations = g
-            .lobby_races
-            .intersects(taverngym::types::Races::ABERRATION);
-        for (id, want) in [
-            ("BG36_HERO_000", usize::from(aberrations)),
-            (
-                "BG36_HERO_002",
-                usize::from(g.lobby_races.intersects(Races::UNDEAD)),
-            ),
-        ] {
-            assert_eq!(
-                offered.iter().filter(|h| **h == cid(id)).count(),
-                want,
-                "seed {seed}: {id}"
-            );
-        }
+        // Patch 37.2 clears guaranteed_heroes by default (uniform sampling).
+        assert!(g.cfg.guaranteed_heroes.is_empty());
         for h in &offered {
             let a = db().get(*h).assoc;
             assert!(
@@ -3852,6 +3831,7 @@ fn trinkets_that_replace_or_move_trinkets() {
     assert_eq!(db().get(anvil.copy()).id, "BG30_MagicItem_403");
     // Ornate Clock: the Greater Trinket offer comes next turn.
     let mut g = game(452);
+    g.cfg.trinkets_enabled = true;
     buy_trinket(&mut g, 0, "BG32_MagicItem_271");
     end_turn_all(&mut g);
     let Some(Pending::Trinket { options, .. }) = g.players[0].pending.last() else {
@@ -4211,6 +4191,7 @@ fn dark_gift_compatibility() {
     // Every button offer: different gifts, each fitting its minion.
     for seed in 0..30 {
         let mut g = game(500 + seed);
+        g.cfg.dark_gift_button_enabled = true;
         g.turn = 3 + (seed as u32 % 8);
         g.players[0].gold = 10;
         g.apply(0, Action::DarkGift).unwrap();
@@ -4259,7 +4240,7 @@ fn dark_gift_compatibility() {
 #[test]
 fn m1_generated_minions_use_the_pool() {
     let mut g = game(600);
-    let card = cid("BG36_345");
+    let card = cid("BG37_400");
     let before = g.pool.get(card);
     g.players[0].hand.clear();
     g.with_recruit(0, |c| {
@@ -5227,13 +5208,8 @@ fn lobby_without_forced_aberrations() {
             .intersects(taverngym::types::Races::ABERRATION)
         {
             without += 1;
-            assert_eq!(
-                g.universe
-                    .iter()
-                    .filter(|c| db().get(**c).id.starts_with("BG36_360t"))
-                    .count(),
-                1
-            );
+            // Dark Paradox is out of the Patch 37.2 pool.
+            assert!(g.paradox.is_none());
         }
     }
     assert!(without > 0);
@@ -5655,6 +5631,8 @@ fn demon_card_rules() {
         combined: false,
         held: false,
         held_gold: 0,
+        spell_bonus_atk: 0,
+        spell_bonus_hp: 0,
     });
     g.apply(0, Action::Play { hand: 0, pos: 0 }).unwrap();
     assert!(g.players[0].pending.is_empty());
@@ -5820,13 +5798,13 @@ fn gifted_discover_completing_a_triple_keeps_its_gift() {
 
 #[test]
 fn partial_config_keeps_guaranteed_heroes() {
-    // A field-level serde default must not wipe the struct default.
+    // A field-level serde default must match RulesConfig::default() (empty in Patch 37.2).
     let cfg: RulesConfig = serde_json::from_str(r#"{"record_log": true}"#).unwrap();
     assert_eq!(
         cfg.guaranteed_heroes,
         RulesConfig::default().guaranteed_heroes
     );
-    assert_eq!(cfg.guaranteed_heroes.len(), 2);
+    assert!(cfg.guaranteed_heroes.is_empty());
 }
 
 #[test]
@@ -6307,23 +6285,18 @@ fn patch_37_0_2_data_and_defaults() {
     let cfg = RulesConfig::default();
     assert!(!cfg.aberration_forced);
     assert_eq!(cfg.deity_threshold, 4);
+    assert!(!cfg.trinkets_enabled);
+    assert!(!cfg.dark_gift_button_enabled);
+    assert!(cfg.timewarp_enabled);
     let d = db();
     assert_eq!(d.get(cid("BGFYM_000")).tier, 1, "C'Thun");
+    assert_eq!(d.get(cid("BGFYM_009")).tier, 1, "N'Zoth");
     assert_eq!(d.get(cid("BGFYM_011")).tier, 1, "Y'Shaarj");
-    for id in ["BG33_828", "BG34_403", "BG28_583", "BG36_333"] {
-        let c = d.get(cid(id));
-        assert!(c.pools.minion || c.pools.tier7, "{id} in the pool");
-    }
-    for id in ["BG34_683", "BG26_537"] {
-        assert!(!d.get(cid(id)).pools.minion, "{id} out of the pool");
-    }
     assert!(!d.get(cid("BG36_MagicItem_606")).pools.trinket);
     assert!(!d.get(cid("BG32_MagicItem_894")).pools.trinket);
-    let eudora = d.get(cid("BG33_828"));
-    assert_eq!((eudora.tier, eudora.atk, eudora.hp), (5, 10, 3));
     assert_eq!(d.get(cid("BG28_604")).cost, 3, "Butchering");
     assert_eq!(d.get(cid("BG34_689")).tier, 4, "Blood Gem Barrage");
-    // Aberrations are in about half of the lobbies now.
+    // Aberrations are in about half of the lobbies.
     let with = (0..200)
         .filter(|s| {
             Game::new(*s, RulesConfig::default())
@@ -6560,13 +6533,8 @@ fn aberration_subset_needs_aberrations_in_the_lobby() {
         let aberrations = g.lobby_races.intersects(Races::ABERRATION);
         // The Deity exists only with Aberrations.
         assert!(g.players.iter().all(|p| p.deity.is_some() == aberrations));
-        // Dark Paradox: one form in every lobby.
-        let forms = g
-            .universe
-            .iter()
-            .filter(|c| db().get(**c).id.starts_with("BG36_360t"))
-            .count();
-        assert_eq!(forms, 1, "seed {seed}");
+        // Dark Paradox is out of the Patch 37.2 pool.
+        assert!(g.paradox.is_none(), "seed {seed}");
         // Energizing Chamber ("give your Deity +7/+7") and Sludge Portrait follow the lobby.
         let chamber = cid("BG36_371");
         let spell = g.with_recruit(0, |c| c.random_spell(|d| d.cid == chamber));
@@ -6661,9 +6629,9 @@ fn sylvanas_discovers_a_minion_that_died_last_combat() {
 fn a_failed_summon_returns_its_pool_copy() {
     // Found by the fuzzer: a copy summoned onto a full board kept its pool copy.
     let mut g = game(914);
-    let ids = ["BG36_345"; 7];
+    let ids = ["BG37_400"; 7];
     set_board(&mut g, 0, &ids);
-    let card = cid("BG36_345");
+    let card = cid("BG37_400");
     let before = g.pool.get(card);
     g.with_recruit(0, |c| {
         let orig = c.boards[0][0].clone();
@@ -7232,7 +7200,11 @@ fn dark_gift_button_follows_the_client_slots() {
     let tier = |m: &Minion| db().get(m.card).tier;
     let murloc = |m: &Minion| taverngym::content::goes_with_type(db().get(m.card), Races::MURLOC);
     let offer = |seed: u64, turn: u32| {
-        let mut g = murloc_game(seed, turn, RulesConfig::default());
+        let cfg = RulesConfig {
+            dark_gift_button_enabled: true,
+            ..RulesConfig::default()
+        };
+        let mut g = murloc_game(seed, turn, cfg);
         g.apply(0, Action::DarkGift).unwrap();
         discover_options(&g)
     };
@@ -7280,6 +7252,7 @@ fn dark_gift_button_follows_the_client_slots() {
     // Settings at 0 / 100 pin the two-Tier places.
     let at = |t9_pct: u64, late_pct: u64, turn: u32| {
         let cfg = RulesConfig {
+            dark_gift_button_enabled: true,
             dark_gift_t9_first_t5_pct: t9_pct,
             dark_gift_late_t6_pct: late_pct,
             ..RulesConfig::default()
@@ -7295,10 +7268,14 @@ fn dark_gift_button_follows_the_client_slots() {
     // The type is counted on the board only: two Mechs and a Dragon there, two Dragons in
     // hand -> the first option is a Mech.
     for seed in 0..30 {
+        let cfg = RulesConfig {
+            dark_gift_button_enabled: true,
+            ..RulesConfig::default()
+        };
         let mut g = gift_game(
             seed,
             6,
-            RulesConfig::default(),
+            cfg,
             &["MECHANICAL", "DRAGON"],
             &["BG29_611", "BG31_177", "BG29_888"],
         );
@@ -7320,6 +7297,7 @@ fn dark_gift_button_follows_the_client_slots() {
     for seed in 0..200 {
         let turn = 3 + (seed as u32 % 9);
         let mut g = game(9000 + seed);
+        g.cfg.dark_gift_button_enabled = true;
         g.turn = turn;
         g.players[0].gold = 10;
         g.apply(0, Action::DarkGift).unwrap();
@@ -7488,9 +7466,8 @@ fn lobby_game(t: taverngym::types::Races, present: bool) -> Game {
 #[test]
 fn minions_and_rewards_tied_to_a_type_need_it_in_the_lobby() {
     use taverngym::types::Races;
-    let (nadina, robber) = (cid("BGS_040"), cid("BG28_303"));
-    assert!(lobby_game(Races::DRAGON, true).universe.contains(&nadina));
-    assert!(!lobby_game(Races::DRAGON, false).universe.contains(&nadina));
+    // Disguised Graverobber is a typeless Undead-associated minion in the 37.2 pool.
+    let robber = cid("BG28_303");
     assert!(lobby_game(Races::UNDEAD, true).universe.contains(&robber));
     assert!(!lobby_game(Races::UNDEAD, false).universe.contains(&robber));
     // Magicfin Relic gives Murlocs.
@@ -8328,6 +8305,8 @@ fn golden_touch_minion_bought_and_played_gives_a_triple_reward() {
 #[test]
 fn eudora_dug_golden_gives_a_triple_reward() {
     let mut g = game(8102);
+    // Exclude Aureate Laureate (BG32_236), which explicitly grants no Triple Reward.
+    g.universe.retain(|c| *c != cid("BG32_236"));
     g.players[0].set_hero_power(0, cid("TB_BaconShop_HP_074"));
     for _ in 0..4 {
         g.players[0].gold = 10;

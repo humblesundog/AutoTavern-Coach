@@ -479,7 +479,13 @@ mod tests {
         assert_eq!(d.iter().filter(|c| c.pools.hero).count(), 118);
         assert_eq!(d.iter().filter(|c| c.pools.spell).count(), 74);
         assert_eq!(d.iter().filter(|c| c.pools.trinket).count(), 234);
-        assert_eq!(d.iter().filter(|c| c.pools.timewarp).count(), 204);
+        assert_eq!(
+            d.iter()
+                .filter(|c| c.pools.timewarp && c.normal.is_none())
+                .count(),
+            204
+        );
+        assert_eq!(d.iter().filter(|c| c.pools.timewarp).count(), 368);
     }
 
     #[test]

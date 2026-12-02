@@ -668,7 +668,7 @@ pub fn aimed_at_me(c: &Ctx, me: Me, e: &Event) -> bool {
 /// Hold the hand card `hid`: locked until its own condition lets go of it
 /// (`HandCard::held`, `release_ready_held`) - `gold` more Gold spent, or with 0 the Tavern
 /// reaching its Tier.
-fn hold_in_hand(c: &mut Ctx, side: Side, hid: EntityId, gold: i32) -> bool {
+pub(crate) fn hold_in_hand(c: &mut Ctx, side: Side, hid: EntityId, gold: i32) -> bool {
     let card = c
         .player(side)
         .and_then(|p| p.hand.iter_mut().find(|h| h.hid == hid));
@@ -1637,15 +1637,8 @@ pub fn buddy_power(c: &Ctx, side: Side, id: &str) -> i32 {
         .sum()
 }
 
-/// The Bonus Keywords.
-pub const BONUS_KWS: [Kw; 6] = [
-    Kw::TAUNT,
-    Kw::DIVINE_SHIELD,
-    Kw::WINDFURY,
-    Kw::REBORN,
-    Kw::VENOMOUS,
-    Kw::STEALTH,
-];
+/// The Bonus Keywords (single source of truth in `types::Kw::BONUS`).
+pub const BONUS_KWS: [Kw; 6] = Kw::BONUS;
 
 /// Number of different Bonus Keywords in `side`'s warband.
 pub fn distinct_bonus_keywords(c: &Ctx, side: Side) -> i32 {

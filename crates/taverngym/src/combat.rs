@@ -613,6 +613,11 @@ pub fn do_attack(ctx: &mut Ctx, side: Side, attacker: EntityId, defender: Entity
     }
     let atk_a = a.atk;
     let atk_d = d.atk;
+    let effective_atk_a = if d.has(Kw::RESILIENT) && atk_a > 0 {
+        (atk_a + 1) / 2
+    } else {
+        atk_a
+    };
     // Wildfire Elemental: excess damage when it kills the defender (golden: both neighbours).
     static WILDFIRE: std::sync::OnceLock<crate::cards::CardId> = std::sync::OnceLock::new();
     let wf = *WILDFIRE.get_or_init(|| crate::cards::db().id("BGS_126"));
@@ -620,7 +625,7 @@ pub fn do_attack(ctx: &mut Ctx, side: Side, attacker: EntityId, defender: Entity
         let shielded = d.has(Kw::DIVINE_SHIELD) && d.shield_hits > 0;
         (
             a.golden,
-            if shielded { 0 } else { atk_a - d.hp },
+            if shielded { 0 } else { effective_atk_a - d.hp },
             ctx.neighbors(defender),
         )
     });
@@ -636,7 +641,7 @@ pub fn do_attack(ctx: &mut Ctx, side: Side, attacker: EntityId, defender: Entity
     ctx.defer_hits = true;
     let venom = ctx.minion(attacker).is_some_and(|m| m.has(Kw::VENOMOUS));
     ctx.keep_venom = cleave && venom;
-    let mut dealt = ctx.damage(attacker, defender, atk_a);
+    let mut dealt = ctx.damage_attack(attacker, defender, atk_a);
     for n in splash {
         dealt = dealt.saturating_add(ctx.damage(attacker, n, atk_a));
     }

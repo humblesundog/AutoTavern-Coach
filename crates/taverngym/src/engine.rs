@@ -378,8 +378,9 @@ pub enum SpaceReq {
     /// to its right (so right of what its own Deathrattle summoned there), at the far right
     /// if it had none, else at the index it had.
     InPlace(Minion, EntityId, usize),
-    /// An awakening deity (runs its "after this awakens" effect once summoned).
-    Deity(Minion),
+    /// An awakening deity (runs its "after this awakens" effect once summoned), plus its target
+    /// summon position (where the most recent Aberration died, Patch 37.2).
+    Deity(Minion, usize),
     /// A hand card summoned "for this combat only".
     FromHand(EntityId),
     /// The highest-Attack hand minion of a type, chosen when space appears (Diremuck Forager).
@@ -401,6 +402,8 @@ pub enum SpaceReq {
 pub struct SideState {
     pub deaths: u32,
     pub aberration_deaths: u32,
+    /// Board position where the most recent non-Deity friendly Aberration died (Patch 37.2).
+    pub last_aberration_death_pos: Option<usize>,
     pub deity_awakened: bool,
     /// The minion whose attack turn is (or was last) running: summons left of it wait for the next
     /// round.
@@ -585,6 +588,8 @@ pub struct Ctx<'g> {
     /// The Hero Power offer being made is Power of the Storm's own choice of the turn (any
     /// other offer for its slot replaces the Storm itself).
     pub storm_offer: bool,
+    /// Extra (+atk, +hp) granted to the hand Tavern spell currently being cast (Squirky BG37_862).
+    pub hand_spell_bonus: (i32, i32),
     frame_log_start: usize,
     /// Attacks since the last replay frame (combat with logging only).
     pub frame_attacks: Vec<(EntityId, EntityId)>,
@@ -650,6 +655,7 @@ impl<'g> Ctx<'g> {
             event_picks: Vec::new(),
             hero_hit_by: None,
             storm_offer: false,
+            hand_spell_bonus: (0, 0),
             stack_floor: crate::guard::floor(),
             trail: [(0, 0); crate::guard::TRAIL],
             trail_n: 0,
@@ -869,11 +875,14 @@ impl<'g> Ctx<'g> {
     pub fn summon(&mut self, side: Side, pos: usize, mut m: Minion) -> Option<EntityId> {
         self.guard(crate::guard::Site::Summon, u32::from(m.card.0));
         if self.board_full(side) {
+            let card = m.card;
+            let races = m.races;
             // The minion is dropped: a pool copy it holds goes back (found by the fuzzer:
             // a copy summoned onto a full board leaked its pool copy).
             if !self.combat {
                 self.g.pool.return_minion(&m);
             }
+            self.emit(Event::ExcessSummon { side, card, races });
             return None;
         }
         let pos = pos.min(self.boards[side].len());
@@ -912,6 +921,10 @@ impl<'g> Ctx<'g> {
             n == mishmash || n == amalgam
         };
         self.boards[side].insert(pos, m);
+        if db().normal_of(self.boards[side][pos].card) == crate::cardid!("BG_TTN_401") {
+            self.boards[side][pos].counter = 1;
+            self.bump_player_stat(side, |st| st.automaton_summons += 1);
+        }
         crate::content::check_total_attack(self, side);
         if watched {
             if let Some(Some(seen)) = self.mishmash_seen(side) {
@@ -955,7 +968,9 @@ impl<'g> Ctx<'g> {
             let mut out = vec![];
             for i in 0..n {
                 if ctx.board_full(side) {
-                    break;
+                    let races = db().get(card).races;
+                    ctx.emit(Event::ExcessSummon { side, card, races });
+                    continue;
                 }
                 let m = ctx.new_minion(side, card);
                 if let Some(e) = ctx.summon(side, pos + i, m) {
@@ -1599,11 +1614,21 @@ impl<'g> Ctx<'g> {
     }
 
     pub fn give_kw(&mut self, eid: EntityId, k: Kw) {
+        let board_side = self.locate(eid).map(|(s, _)| s);
+        let had = self.find_any(eid).map_or(Kw::NONE, |m| m.kw);
         if let Some(m) = self.find_any_mut(eid) {
             m.give(k);
         }
         if self.combat {
             self.keep_combat_gain(eid, 0, 0, k);
+        }
+        if let Some(side) = board_side {
+            let gained = Kw(k.0 & !had.0);
+            for b in Kw::BONUS {
+                if gained.has(b) {
+                    self.emit(Event::BonusKeywordGained { side, eid, kw: b });
+                }
+            }
         }
     }
 
@@ -1630,12 +1655,22 @@ impl<'g> Ctx<'g> {
     /// does not have yet are temporary; what it has for good stays for good, and what it
     /// had until next turn still ends then.
     pub fn give_kw_temp(&mut self, eid: EntityId, k: Kw) {
+        let board_side = self.locate(eid).map(|(s, _)| s);
+        let had = self.find_any(eid).map_or(Kw::NONE, |m| m.kw);
         if let Some(m) = self.find_any_mut(eid) {
             let temp = Kw(m.temp_kw.0 | (k.0 & !m.kw.0));
             let bonus = m.bonus_kw;
             m.give(k);
             m.bonus_kw = bonus;
             m.temp_kw = temp;
+        }
+        if let Some(side) = board_side {
+            let gained = Kw(k.0 & !had.0);
+            for b in Kw::BONUS {
+                if gained.has(b) {
+                    self.emit(Event::BonusKeywordGained { side, eid, kw: b });
+                }
+            }
         }
     }
 
@@ -1759,7 +1794,17 @@ impl<'g> Ctx<'g> {
     // ------------------------------------------------------------------ damage & death
 
     /// Deal damage from `source` (minion eid or 0). Returns damage actually dealt.
+    /// Deal non-attack (or counter-attack) damage from `source` to `target`.
     pub fn damage(&mut self, source: EntityId, target: EntityId, amount: i32) -> i32 {
+        self.damage_ex(source, target, amount, false)
+    }
+
+    /// Deal attack damage to a defended target (triggers Resilient: half damage rounded up).
+    pub fn damage_attack(&mut self, source: EntityId, target: EntityId, amount: i32) -> i32 {
+        self.damage_ex(source, target, amount, true)
+    }
+
+    fn damage_ex(&mut self, source: EntityId, target: EntityId, amount: i32, from_attack: bool) -> i32 {
         if amount <= 0 {
             return 0;
         }
@@ -1777,12 +1822,25 @@ impl<'g> Ctx<'g> {
         }
         if m.has(Kw::DIVINE_SHIELD) {
             m.shield_hits = m.shield_hits.saturating_sub(1);
-            if m.shield_hits == 0 {
+            let broke = m.shield_hits == 0;
+            if broke {
                 m.remove(Kw::DIVINE_SHIELD);
+            }
+            self.emit(Event::ShieldBlocked {
+                side,
+                eid: target,
+                amount,
+            });
+            if broke {
                 self.emit(Event::ShieldLost { side, eid: target });
             }
             return 0;
         }
+        let amount = if from_attack && m.has(Kw::RESILIENT) {
+            (amount + 1) / 2
+        } else {
+            amount
+        };
         m.hp = m.hp.saturating_sub(amount);
         if m.hp <= 0 || src_poison || src_venom {
             m.killed_by = source;
@@ -2021,8 +2079,9 @@ impl<'g> Ctx<'g> {
                 let name = m.name();
                 let who = self.who(s);
                 self.g.log(|| format!("{who}'s {name} dies"));
-                if m.races.intersects(Races::ABERRATION) {
+                if m.races.intersects(Races::ABERRATION) && !is_deity_card(m.card) {
                     self.cs[s].aberration_deaths += 1;
+                    self.cs[s].last_aberration_death_pos = Some(pos);
                 }
                 self.cs[s].dead.push(DeadRecord {
                     eid: m.eid,
@@ -2330,13 +2389,17 @@ impl<'g> Ctx<'g> {
     }
 
     fn check_deity(&mut self, side: Side) {
-        let thr = self.g.cfg.deity_threshold;
-        if self.cs[side].deity_awakened || self.cs[side].aberration_deaths < thr {
-            return;
-        }
         let Some(d) = self.player_ref(side).and_then(|p| p.deity.clone()) else {
             return;
         };
+        let thr = if db().normal_of(d.card) == crate::cardid!("BGFYM_009") {
+            3
+        } else {
+            self.g.cfg.deity_threshold
+        };
+        if self.cs[side].deity_awakened || self.cs[side].aberration_deaths < thr {
+            return;
+        }
         self.cs[side].deity_awakened = true;
         self.cstats[side].deity_wakes += 1;
         let card = if d.golden {
@@ -2349,9 +2412,12 @@ impl<'g> Ctx<'g> {
         if d.reborn {
             m.give(Kw::REBORN);
         }
-        let pos = self.boards[side].len();
+        let target_pos = self.cs[side]
+            .last_aberration_death_pos
+            .unwrap_or(self.boards[side].len());
+        let pos = target_pos.min(self.boards[side].len());
         if self.board_full(side) {
-            self.cs[side].waiting.push(SpaceReq::Deity(m));
+            self.cs[side].waiting.push(SpaceReq::Deity(m, target_pos));
             return;
         }
         if let Some(e) = self.summon(side, pos, m) {
@@ -2960,9 +3026,10 @@ impl<'g> Ctx<'g> {
                             }
                         }
                     }
-                    SpaceReq::Deity(m) => {
+                    SpaceReq::Deity(m, target_pos) => {
                         let (card, golden) = (m.card, m.golden);
-                        if let Some(e) = self.summon(s, pos, m) {
+                        let dpos = target_pos.min(self.boards[s].len());
+                        if let Some(e) = self.summon(s, dpos, m) {
                             self.cs[s].deity_eid = e;
                             let me = Me {
                                 side: s,
@@ -2970,7 +3037,7 @@ impl<'g> Ctx<'g> {
                                 card,
                                 golden,
                                 opt: 0,
-                                pos,
+                                pos: dpos,
                                 data: 0,
                             };
                             crate::content::deity_awakened(self, me);
@@ -3040,6 +3107,7 @@ impl<'g> Ctx<'g> {
         let absorbed = amount.min(p.armor);
         p.armor -= absorbed;
         p.health -= amount - absorbed;
+        p.stats.hero_damage_taken = p.stats.hero_damage_taken.saturating_add(amount);
         if !combat {
             p.stats.damage_taken_outside_combat += amount;
         }
@@ -3073,6 +3141,7 @@ impl<'g> Ctx<'g> {
         if let Some(p) = self.player(side) {
             p.armor += armor;
             p.health += health;
+            p.stats.hero_damage_taken = p.stats.hero_damage_taken.saturating_sub(armor + health);
         }
         self.bump_player_stat(side, |_| {});
         true
@@ -3181,6 +3250,8 @@ impl<'g> Ctx<'g> {
             combined: false,
             held: false,
             held_gold: 0,
+            spell_bonus_atk: 0,
+            spell_bonus_hp: 0,
         });
         self.emit(Event::CardAdded { side, hid });
         if !self.combat {
@@ -3681,6 +3752,17 @@ impl<'g> Ctx<'g> {
         if crate::content::starcraft::is_zerg(gcard) && parts.iter().any(|m| m.counter < 0) {
             g.counter = -1;
         }
+        // Patch 37.2 Mission triple rule: completed Missions reset so the Golden copy can complete
+        // again; partial progress is preserved as the highest incomplete progress among the parts.
+        if db().get(gcard).mech.has(crate::types::Mech::MISSION) {
+            g.mission_done = false;
+            g.counter = parts
+                .iter()
+                .filter(|m| !m.mission_done)
+                .map(|m| m.counter)
+                .max()
+                .unwrap_or(0);
+        }
         if let Some(f) = script(gcard).and_then(|s| s.on_merge) {
             f(&mut g, parts);
         }
@@ -3705,6 +3787,8 @@ impl<'g> Ctx<'g> {
             .player_ref(side)
             .map(|p| (p.stats.spell_atk, p.stats.spell_hp))
             .unwrap_or((0, 0));
+        a = a.saturating_add(self.hand_spell_bonus.0);
+        h = h.saturating_add(self.hand_spell_bonus.1);
         static IDS: std::sync::OnceLock<(CardId, CardId, CardId, CardId)> =
             std::sync::OnceLock::new();
         let (gozz, sentinel, sentinel_g, lubber) = *IDS.get_or_init(|| {
@@ -3717,11 +3801,11 @@ impl<'g> Ctx<'g> {
             )
         });
         for m in self.boards[side].iter().filter(|m| m.alive()) {
-            // Timewarped Lubber: your Tavern spells give an extra +1/+1 (+2/+2).
+            // Timewarped Lubber (37.2): your Tavern spells give an extra +2/+2 (+4/+4).
             if db().normal_of(m.card) == lubber {
                 let g = if m.golden { 2 } else { 1 };
-                a = a.saturating_add(g);
-                h = h.saturating_add(g);
+                a = a.saturating_add(2 * g);
+                h = h.saturating_add(2 * g);
             }
             if db().normal_of(m.card) == gozz {
                 let g = if m.golden { 2 } else { 1 };
@@ -3793,6 +3877,54 @@ impl<'g> Ctx<'g> {
             m.counter = v;
         }
         v
+    }
+
+    /// Advance a Mission minion's progress by `delta` toward `goal`.
+    /// Returns `true` exactly once when this call completes the Mission (`mission_done` flips
+    /// false -> true). Progress and completion persist to the warband copy during combat.
+    pub fn advance_mission(&mut self, side: Side, eid: EntityId, delta: i32, goal: i32) -> bool {
+        if delta <= 0 {
+            return false;
+        }
+        let Some(m) = self.minion_mut(eid) else {
+            return false;
+        };
+        if m.mission_done {
+            return false;
+        }
+        m.counter = m.counter.saturating_add(delta);
+        let done = m.counter >= goal;
+        let v = m.counter;
+        if done {
+            m.mission_done = true;
+        }
+        if self.combat
+            && let Some(wm) = self.warband_minion_mut(side, eid)
+        {
+            wm.counter = v;
+            if done {
+                wm.mission_done = true;
+            }
+        }
+        done
+    }
+
+    /// Mark a Mission minion as completed (for one-shot condition Missions without a numeric goal).
+    /// Returns `true` exactly once when `mission_done` flips false -> true.
+    pub fn complete_mission(&mut self, side: Side, eid: EntityId) -> bool {
+        let Some(m) = self.minion_mut(eid) else {
+            return false;
+        };
+        if m.mission_done {
+            return false;
+        }
+        m.mission_done = true;
+        if self.combat
+            && let Some(wm) = self.warband_minion_mut(side, eid)
+        {
+            wm.mission_done = true;
+        }
+        true
     }
 
     /// Cast a spell a card's text has YOU cast ("Cast Shiny Ring twice", "cast it again": no "this
@@ -4528,7 +4660,12 @@ impl<'g> Ctx<'g> {
             self.mark_truncated();
             return;
         }
-        if self.defer_hits && matches!(e, Event::Damaged { .. } | Event::ShieldLost { .. }) {
+        if self.defer_hits
+            && matches!(
+                e,
+                Event::Damaged { .. } | Event::ShieldLost { .. } | Event::ShieldBlocked { .. }
+            )
+        {
             self.deferred.push(e);
             return;
         }
@@ -4872,6 +5009,21 @@ fn stat_watcher_ids() -> (CardId, CardId, CardId) {
     })
 }
 
+/// Whether `card` is an Aberration Deity (Y'Shaarj, N'Zoth, C'Thun) whose own death must not
+/// count toward Aberration death triggers that awaken a Deity.
+pub(crate) fn is_deity_card(card: CardId) -> bool {
+    static IDS: std::sync::OnceLock<[CardId; 3]> = std::sync::OnceLock::new();
+    let ids = *IDS.get_or_init(|| {
+        [
+            db().id("BGFYM_000"),
+            db().id("BGFYM_009"),
+            db().id("BGFYM_011"),
+        ]
+    });
+    let n = db().normal_of(card);
+    ids.contains(&n)
+}
+
 /// Card ids used by `apply_bonuses_to`, resolved once.
 struct BonusIds {
     beetle: CardId,
@@ -4882,6 +5034,9 @@ struct BonusIds {
     knight: CardId,
     paradox_t6: CardId,
     boom_monster: CardId,
+    pain_promoter: CardId,
+    automaton: CardId,
+    tw_duke: CardId,
     /// Dark Gifts scaling with a counter: (card, atk per, hp per, counter kind).
     gifts: [(CardId, i32, i32, u8); 7],
     hammer: CardId,
@@ -4902,6 +5057,9 @@ fn bonus_ids() -> &'static BonusIds {
             knight: d.id("BG25_008"),
             paradox_t6: d.id("BG36_360t6"),
             boom_monster: d.id("BG31_176"),
+            pain_promoter: d.id("BG37_007"),
+            automaton: d.id("BG_TTN_401"),
+            tw_duke: d.id("BG37_Giant_523"),
             gifts: [
                 (d.id("BG36_MidGameEffect_000t28"), 3, 3, 0),
                 (d.id("BG36_MidGameEffect_000t28t"), 2, 2, 0),
@@ -5012,6 +5170,10 @@ fn bonus_of(
         atk += st.undead_atk as i64;
         hp += st.undead_hp as i64;
     }
+    if m.races.intersects(Races::BEAST) {
+        atk += st.beasts_atk as i64;
+        hp += st.beasts_hp as i64;
+    }
     let normal = db().normal_of(m.card);
     let g: i64 = if m.golden { 2 } else { 1 };
     if normal == crate::cardid!("BG36_372") && health <= 15 {
@@ -5048,6 +5210,23 @@ fn bonus_of(
         // Dr. Boom's Monster: +2/+2 (+4/+4) for each time you've Magnetized this game.
         atk += 2 * g * (st.magnetized as i64);
         hp += 2 * g * (st.magnetized as i64);
+    } else if normal == ids.pain_promoter {
+        // Pain Promoter: +1/+2 (+2/+4) for each damage your hero has taken this game.
+        atk += g * (st.hero_damage_taken as i64);
+        hp += 2 * g * (st.hero_damage_taken as i64);
+    } else if normal == ids.automaton {
+        // Ancestral Automaton: +3/+2 (+6/+4) for each other Ancestral Automaton summoned this game.
+        let others = if m.counter != 0 {
+            (st.automaton_summons - 1).max(0)
+        } else {
+            st.automaton_summons
+        };
+        atk += 3 * g * (others as i64);
+        hp += 2 * g * (others as i64);
+    } else if normal == ids.tw_duke {
+        // Timewarped Duke: +4/+4 (+8/+8) for each card you've discarded this game.
+        atk += 4 * g * (st.cards_discarded as i64);
+        hp += 4 * g * (st.cards_discarded as i64);
     }
     // Volumizers: the minion itself and, with `volumizer_attached_grow`, every Volumizer
     // magnetized to it (otherwise `magnetize_onto` adds the bonus of that moment for good).

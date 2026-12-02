@@ -116,7 +116,9 @@ pub struct RulesConfig {
     /// Hard limit on nested effect resolution depth.
     pub max_effect_depth: u32,
 
-    // --- Trinkets (client tips GLUE_TIP_BACON_28/29) ------------------------------------------------
+    // --- Trinkets (rotated out in 37.2; off globally, still available via Marin/Buttons) -----
+    #[serde(default)]
+    pub trinkets_enabled: bool,
     pub lesser_trinket_turn: u32,
     pub greater_trinket_turn: u32,
     pub trinket_choices: usize,
@@ -133,7 +135,9 @@ pub struct RulesConfig {
     #[serde(default = "trinket_likely_pct")]
     pub trinket_likely_pct: u64,
 
-    // --- Dark Gifts (weights unknown -> uniform) ---------------------------------------------
+    // --- Dark Gifts (button rotated out in 37.2; cards remain for Timewarp discovers) --------
+    #[serde(default)]
+    pub dark_gift_button_enabled: bool,
     /// Spells cast by effects count as "you cast a spell". Off by default: only
     /// casts from hand trigger "after you cast" and count.
     #[serde(default)]
@@ -169,11 +173,9 @@ pub struct RulesConfig {
     #[serde(default)]
     pub volumizer_attached_grow: bool,
 
-    // --- Timewarped Tavern (34.2 system; off in 36.6.3) -------------------------------------
-    /// Every player visits the Timewarped Tavern on `timewarp_turns` (Minor, Major). Off:
-    /// the system is not active in the current patch; Morchie and Murozond still visit on
-    /// their own turns, and effects can still Discover Timewarp cards.
-    #[serde(default)]
+    // --- Timewarped Tavern (34.2 / 37.2 system; on by default in 37.2) ----------------------
+    /// Every player visits the Timewarped Tavern on `timewarp_turns` (Minor, Major).
+    #[serde(default = "yes")]
     pub timewarp_enabled: bool,
     /// Experimental mode: a global turn-four Quest, Buddies and Timewarp, with the extra actions
     /// of `Game::extra_action`. Off by default.
@@ -260,12 +262,14 @@ impl Default for RulesConfig {
             damage_cap_until_alive: 4,
             max_combat_attacks: 400,
             max_effect_depth: 64,
+            trinkets_enabled: false,
             lesser_trinket_turn: 6,
             greater_trinket_turn: 9,
             trinket_choices: 4,
             trinket_type_min: trinket_type_min(),
             trinket_pivot_discount: 2,
             trinket_likely_pct: trinket_likely_pct(),
+            dark_gift_button_enabled: false,
             effect_casts_count: false,
             dark_gift_unlock_turn: 3,
             dark_gift_rare_pct: 50,
@@ -276,7 +280,7 @@ impl Default for RulesConfig {
             dark_gift_t9_first_t5_pct: 50,
             dark_gift_late_t6_pct: 50,
             volumizer_attached_grow: false,
-            timewarp_enabled: false,
+            timewarp_enabled: true,
             experimental_mode: false,
             timewarp_turns: timewarp_turns(),
             timewarp_chronum: 2,
@@ -523,7 +527,7 @@ impl RulesConfig {
 
 /// A field-level serde default replaces the struct default, so a partial config keeps these.
 fn guaranteed_heroes() -> Vec<String> {
-    vec!["BG36_HERO_000".into(), "BG36_HERO_002".into()]
+    Vec::new()
 }
 
 fn timewarp_turns() -> [u32; 2] {

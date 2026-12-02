@@ -1,0 +1,240 @@
+//! Patch 37.2.0.258741 (Season 15: Warped Empire) engine & content tests.
+
+mod common;
+use common::*;
+use taverngym::combat::attack_now;
+use taverngym::obs::OBS_FLOATS;
+use taverngym::state::DeityState;
+use taverngym::types::{Kw, Mech};
+
+#[test]
+fn patch_3720_defaults_keywords_and_obs_layout() {
+    let cfg = RulesConfig::default();
+    assert!(!cfg.trinkets_enabled);
+    assert!(!cfg.dark_gift_button_enabled);
+    assert!(cfg.timewarp_enabled);
+    assert!(cfg.guaranteed_heroes.is_empty());
+
+    assert_eq!(Kw::NAMES.len(), 13);
+    assert_eq!(Kw::NAMES[12], "RESILIENT");
+    assert!(Kw::BONUS.contains(&Kw::RESILIENT));
+    assert!(!Kw::BONUS.contains(&Kw::STEALTH));
+    assert_eq!(OBS_FLOATS, 3317);
+
+    // Every Mission card parsed from XML tag 4607 carries Mech::MISSION.
+    assert!(db().get(cid("BG37_001")).mech.has(Mech::MISSION));
+    assert!(db().get(cid("BG36_763")).mech.has(Mech::MISSION));
+    assert!(db().get(cid("BG35_814")).mech.has(Mech::MISSION));
+}
+
+#[test]
+fn resilient_halves_damage_rounded_up_and_interacts_with_shield_venom_and_wildfire() {
+    // 1. Odd and even attack damage halved rounded up: 7 -> 4, 8 -> 4, 1 -> 1.
+    let mut g = game(37201);
+    set_board(&mut g, 0, &["BG37_400"]);
+    set_board(&mut g, 1, &["BG37_400"]);
+    g.players[0].board[0].set_stats(7, 20);
+    g.players[1].board[0].set_stats(8, 20);
+    g.players[1].board[0].give(Kw::RESILIENT);
+    {
+        let mut c = combat_ctx(&mut g);
+        let a = c.boards[0][0].eid;
+        let d = c.boards[1][0].eid;
+        attack_now(&mut c, 0, a);
+        // Defender (Resilient) took ceil(7/2) = 4 -> 16 hp; attacker (normal) took 8 -> 12 hp.
+        assert_eq!(c.minion(d).unwrap().hp, 16);
+        assert_eq!(c.minion(a).unwrap().hp, 12);
+        // Attack of 1 still deals ceil(1/2) = 1.
+        c.damage_attack(a, d, 1);
+        assert_eq!(c.minion(d).unwrap().hp, 15);
+        // Attack of 8 deals ceil(8/2) = 4.
+        c.damage_attack(a, d, 8);
+        assert_eq!(c.minion(d).unwrap().hp, 11);
+        // Non-attack effect damage is NOT halved by Resilient.
+        c.damage(0, d, 4);
+        assert_eq!(c.minion(d).unwrap().hp, 7);
+    }
+
+    // 2. Divine Shield absorbs before Resilient halving.
+    let mut g = game(37202);
+    set_board(&mut g, 0, &["BG37_400"]);
+    set_board(&mut g, 1, &["BG37_400"]);
+    g.players[0].board[0].set_stats(9, 10);
+    g.players[1].board[0].set_stats(2, 10);
+    g.players[1].board[0].give(Kw::RESILIENT);
+    g.players[1].board[0].give(Kw::DIVINE_SHIELD);
+    {
+        let mut c = combat_ctx(&mut g);
+        let a = c.boards[0][0].eid;
+        let d = c.boards[1][0].eid;
+        attack_now(&mut c, 0, a);
+        let dm = c.minion(d).unwrap();
+        assert_eq!(dm.hp, 10, "shield absorbed full hit");
+        assert!(!dm.has(Kw::DIVINE_SHIELD));
+    }
+
+    // 3. Venomous still kills a Resilient minion when damage > 0.
+    let mut g = game(37203);
+    set_board(&mut g, 0, &["BG37_400"]);
+    set_board(&mut g, 1, &["BG37_400"]);
+    g.players[0].board[0].set_stats(3, 10);
+    g.players[0].board[0].give(Kw::VENOMOUS);
+    g.players[1].board[0].set_stats(1, 50);
+    g.players[1].board[0].give(Kw::RESILIENT);
+    {
+        let mut c = combat_ctx(&mut g);
+        let a = c.boards[0][0].eid;
+        let d = c.boards[1][0].eid;
+        attack_now(&mut c, 0, a);
+        assert!(c.minion(d).is_none(), "venomous kills resilient minion");
+    }
+
+    // 4. Wildfire Elemental excess damage against Resilient uses halved effective damage:
+    //    10 Attack into 3 HP Resilient (with Taunt) -> effective = 5, excess = 5 - 3 = 2 (NOT 10 - 3 = 7).
+    let mut g = game(37204);
+    set_board(&mut g, 0, &["BGS_126"]);
+    set_board(&mut g, 1, &["BG37_400", "BG37_400"]);
+    g.players[0].board[0].set_stats(10, 10);
+    g.players[1].board[0].set_stats(1, 3);
+    g.players[1].board[0].give(Kw::RESILIENT);
+    g.players[1].board[0].give(Kw::TAUNT);
+    g.players[1].board[1].set_stats(1, 10);
+    {
+        let mut c = combat_ctx(&mut g);
+        let a = c.boards[0][0].eid;
+        let adj = c.boards[1][1].eid;
+        attack_now(&mut c, 0, a);
+        assert_eq!(c.minion(adj).unwrap().hp, 8, "excess should be 5 - 3 = 2");
+    }
+}
+
+#[test]
+fn mission_progress_combat_persistence_and_triple_rule() {
+    let mut g = game(37205);
+    set_board(&mut g, 0, &["BG37_001"]);
+    let eid = g.players[0].board[0].eid;
+    // Combat progress persists to warband copy and fires completion exactly once.
+    {
+        let mut c = combat_ctx(&mut g);
+        assert!(!c.advance_mission(0, eid, 2, 5));
+        assert!(!c.advance_mission(0, eid, 2, 5));
+        assert!(c.advance_mission(0, eid, 1, 5));
+        assert!(!c.advance_mission(0, eid, 5, 5), "cannot complete twice");
+    }
+    assert!(g.players[0].board[0].mission_done);
+    assert_eq!(g.players[0].board[0].counter, 5);
+
+    // Helper: trigger a real 3-copy triple merge on BG37_001 with given (counter, done) tuples.
+    let triple = |seed: u64, states: [(i32, bool); 3]| {
+        let mut g = game(seed);
+        g.cfg.triple_copies = 3;
+        set_board(&mut g, 0, &["BG37_001", "BG37_001"]);
+        g.players[0].board[0].counter = states[0].0;
+        g.players[0].board[0].mission_done = states[0].1;
+        g.players[0].board[1].counter = states[1].0;
+        g.players[0].board[1].mission_done = states[1].1;
+        let mut third = minion(&mut g, 0, "BG37_001");
+        third.counter = states[2].0;
+        third.mission_done = states[2].1;
+        g.with_recruit(0, |c| {
+            c.add_to_hand(0, Item::Minion(third));
+        });
+        g.players[0]
+            .hand
+            .iter()
+            .find_map(|h| h.item.as_minion())
+            .cloned()
+            .expect("golden triple in hand")
+    };
+
+    // Case A: all incomplete (1, 3, 2) -> Golden retains max incomplete (3), mission_done = false.
+    let g_a = triple(37206, [(1, false), (3, false), (2, false)]);
+    assert!(g_a.golden && !g_a.mission_done && g_a.counter == 3);
+
+    // Case B: mixed done (5, true) + incomplete (2, false) + done (5, true) -> retains highest incomplete (2).
+    let g_b = triple(37207, [(5, true), (2, false), (5, true)]);
+    assert!(g_b.golden && !g_b.mission_done && g_b.counter == 2);
+
+    // Case C: all done -> Golden resets counter to 0 and mission_done = false.
+    let g_c = triple(37208, [(5, true), (5, true), (5, true)]);
+    assert!(g_c.golden && !g_c.mission_done && g_c.counter == 0);
+}
+
+#[test]
+fn nzoth_deity_awakens_at_three_deaths_at_death_pos_and_excludes_deity_deaths() {
+    let mut g = game(37209);
+    g.players[0].deity = Some(DeityState {
+        card: cid("BGFYM_009"),
+        atk: 1,
+        hp: 1,
+        golden: false,
+        reborn: false,
+    });
+    // 3 Aberration minions (BG36_305 Growing Ooze) + 1 non-Aberration anchor on left.
+    set_board(&mut g, 0, &["BG37_400", "BG36_305", "BG36_305", "BG36_305"]);
+    let mut c = combat_ctx(&mut g);
+    // Kill 2 Aberrations -> N'Zoth still asleep (needs 3).
+    let e1 = c.boards[0][1].eid;
+    c.destroy(e1);
+    c.resolve_deaths();
+    assert_eq!(c.cs[0].deity_eid, 0);
+    let e2 = c.boards[0][1].eid;
+    c.destroy(e2);
+    c.resolve_deaths();
+    assert_eq!(c.cs[0].deity_eid, 0);
+    // Kill 3rd Aberration at index 1 -> N'Zoth awakens at index 1 (death position)!
+    let e3 = c.boards[0][1].eid;
+    c.destroy(e3);
+    c.resolve_deaths();
+    assert_ne!(c.cs[0].deity_eid, 0);
+    assert_eq!(c.boards[0][1].card, cid("BGFYM_009"));
+    // Killing N'Zoth itself must NOT increment aberration_deaths.
+    let before = c.cs[0].aberration_deaths;
+    let d_eid = c.cs[0].deity_eid;
+    c.destroy(d_eid);
+    c.resolve_deaths();
+    assert_eq!(c.cs[0].aberration_deaths, before);
+}
+
+#[test]
+fn player_bonuses_for_automaton_pain_promoter_and_tw_duke() {
+    // 1. Ancestral Automaton: +3/+2 per OTHER Automaton summoned.
+    let mut g = game(37210);
+    let shop_auto = minion(&mut g, 0, "BG_TTN_401");
+    assert_eq!((shop_auto.atk, shop_auto.hp), (3, 4));
+    g.with_recruit(0, |c| {
+        let a1 = c.new_minion(0, cid("BG_TTN_401"));
+        let e1 = c.summon(0, 0, a1).unwrap();
+        // First Automaton on board sees 0 other summons -> stays 3/4.
+        assert_eq!((c.minion(e1).unwrap().atk, c.minion(e1).unwrap().hp), (3, 4));
+        // A second Automaton in hand (not yet summoned) sees 1 other summon -> 6/6.
+        let h = c.new_minion(0, cid("BG_TTN_401"));
+        assert_eq!((h.atk, h.hp), (6, 6));
+        let e2 = c.summon(0, 1, h).unwrap();
+        // Now both Automatons on board see 1 other summon -> both 6/6.
+        assert_eq!((c.minion(e1).unwrap().atk, c.minion(e1).unwrap().hp), (6, 6));
+        assert_eq!((c.minion(e2).unwrap().atk, c.minion(e2).unwrap().hp), (6, 6));
+    });
+
+    // 2. Pain Promoter: +1/+2 per damage your hero has taken this game (respecting Soul Rewinder).
+    let mut g = game(37211);
+    set_board(&mut g, 0, &["BG37_007", "BG26_174"]); // Pain Promoter (6/3) + Soul Rewinder
+    g.with_recruit(0, |c| {
+        // Rewound damage does NOT count toward hero_damage_taken.
+        c.hero_damage(0, 3);
+        assert_eq!((c.boards[0][0].atk, c.boards[0][0].hp), (6, 3));
+    });
+    g.players[0].board.pop(); // remove Soul Rewinder
+    g.with_recruit(0, |c| {
+        c.hero_damage(0, 3);
+        assert_eq!((c.boards[0][0].atk, c.boards[0][0].hp), (6 + 3, 3 + 6));
+    });
+
+    // 3. Timewarped Duke: +4/+4 per card discarded this game.
+    let mut g = game(37212);
+    set_board(&mut g, 0, &["BG37_Giant_523"]); // base 4/4
+    g.with_recruit(0, |c| {
+        c.bump_player_stat(0, |st| st.cards_discarded += 2);
+        assert_eq!((c.boards[0][0].atk, c.boards[0][0].hp), (4 + 8, 4 + 8));
+    });
+}

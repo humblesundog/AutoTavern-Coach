@@ -467,12 +467,13 @@ fn layout() -> Vec<(&'static str, usize)> {
 
 /// Static numeric features of every card, row = embedding index (row 0 = empty slot):
 /// (number of columns, little-endian f32 bytes). Columns: 10 card-kind flags, tier, attack,
-/// health, cost, armor, 11 type bits, 11 hero-association type bits, 12 keyword bits,
-/// 11 mechanic bits, Golden, in the minion / hero / spell / trinket pool, quest goal.
+/// health, cost, armor, 11 type bits, 11 hero-association type bits, 13 keyword bits
+/// (incl. RESILIENT at col 49), 11 mechanic bits, Golden, in the minion / hero / spell /
+/// trinket pool, quest goal.
 #[pyfunction]
 fn card_static<'py>(py: Python<'py>) -> (usize, Bound<'py, PyBytes>) {
     use taverngym::cards::CardKind as K;
-    const F: usize = 10 + 5 + 11 + 11 + 12 + 11 + 1 + 4 + 1;
+    const F: usize = 10 + 5 + 11 + 11 + 13 + 11 + 1 + 4 + 1;
     let d = db();
     let mut out: Vec<f32> = vec![0.0; (d.len() + 1) * F];
     for c in d.iter() {
@@ -498,7 +499,7 @@ fn card_static<'py>(py: Python<'py>) -> (usize, Bound<'py, PyBytes>) {
         for bits in [
             (c.races.0 as u32, 11),
             (c.assoc.0 as u32, 11),
-            (c.kw.0, 12),
+            (c.kw.0, 13),
             (c.mech.0, 11),
         ] {
             for k in 0..bits.1 {

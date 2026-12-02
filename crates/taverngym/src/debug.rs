@@ -685,10 +685,12 @@ fn view_for(g: &Game, p: PlayerId, public: bool, combats: bool) -> Value {
             options,
             chronum,
             major,
+            lock_gold,
         } => json!({
             "kind": "timewarp",
             "major": major,
             "chronum": chronum,
+            "lock_gold": lock_gold,
             // Choosing index `leave` exits the Timewarped Tavern.
             "leave": options.len(),
             "options": options.iter().map(|(it, cost)| {

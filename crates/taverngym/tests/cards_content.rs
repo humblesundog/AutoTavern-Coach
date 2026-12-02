@@ -616,6 +616,7 @@ fn the_last_timewarp_purchase_still_pauses_board_card_added_listeners() {
                 options: vec![(item, 1)],
                 chronum: 1,
                 major: true,
+                lock_gold: 0,
             });
             g.apply(0, Action::Choose(0)).unwrap();
             assert!(
@@ -716,6 +717,7 @@ fn paused_amalgam_gains_are_not_replayed_when_timewarp_ends() {
                 options: vec![(item, 1)],
                 chronum: 1,
                 major: true,
+                lock_gold: 0,
             });
             // The gain is a controlled stat-source fixture, not a claim about a new
             // natural Timewarp producer. Exiting uses the real final-purchase action.

@@ -19,10 +19,8 @@ use crate::types::{EntityId, Kw, PlayerId, Races};
 /// The first `HERO_BANS_BEFORE_SHUFFLE` entries are taken out before the hero list is shuffled,
 /// the others after it (`Game::new`): taking them out late leaves the other heroes in the same
 /// order and keeps the lobby's random stream.
-const HERO_BANS_BEFORE_SHUFFLE: usize = 4;
+const HERO_BANS_BEFORE_SHUFFLE: usize = 2;
 const HERO_BANNED_WITH: [(&str, Races); 10] = [
-    ("BG34_HERO_000", Races::ABERRATION), // Murozond, Unbounded
-    ("BG34_HERO_004", Races::ABERRATION), // Morchie
     ("BG23_HERO_306", Races::ABERRATION), // Sylvanas Windrunner
     ("TB_BaconShop_HERO_45", Races::ABERRATION), // Arch-Villain Rafaam (36.6.3)
     ("TB_BaconShop_HERO_10", Races::ELEMENTAL), // Trade Prince Gallywix
@@ -31,6 +29,8 @@ const HERO_BANNED_WITH: [(&str, Races); 10] = [
     ("BG20_HERO_282", Races::DRAGON),     // Tamsin Roame
     ("TB_BaconShop_HERO_08", Races::DRAGON), // Illidan Stormrage
     ("BG20_HERO_301", Races::NAGA),       // Mutanus the Devourer
+    ("TB_BaconShop_HERO_27", Races::PIRATE), // Sindragosa (37.2, tag 2703)
+    ("TB_BaconShop_HERO_49", Races::PIRATE), // Millhouse Manastorm (37.2, tag 2703)
 ];
 /// Y'Shaarj lobbies additionally ban these.
 const YSHAARJ_HERO_BANS: [&str; 4] = [
@@ -72,7 +72,7 @@ pub const PARADOX_VARIANTS: [&str; 5] = [
     "BG36_360t6",
     "BG36_360t9",
 ];
-pub const DEITIES: [&str; 2] = ["BGFYM_000", "BGFYM_011"];
+pub const DEITIES: [&str; 3] = ["BGFYM_000", "BGFYM_009", "BGFYM_011"];
 
 impl Game {
     /// The heroes of the hero pool that belong in this lobby (`hero_fits`): the same set
@@ -136,7 +136,11 @@ impl Game {
         // Aberration-subset card). The tier-5 form is banned with Undead; tiers 5/6 are banned with
         // Y'Shaarj (only a Deity in Aberration lobbies). The bans go by Tavern Tier, not by the id
         // suffix: the Tier 5 form is BG36_360t4 and the Tier 6 form is BG36_360t9.
-        let mut variants: Vec<&str> = PARADOX_VARIANTS.to_vec();
+        let mut variants: Vec<&str> = PARADOX_VARIANTS
+            .iter()
+            .copied()
+            .filter(|v| d.get(d.id(v)).pools.minion)
+            .collect();
         let form_tier = |v: &str| d.get(d.id(v)).tier;
         if lobby.intersects(Races::UNDEAD) {
             variants.retain(|v| form_tier(v) != 5);
@@ -144,7 +148,7 @@ impl Game {
         if yshaarj && aberrations {
             variants.retain(|v| !matches!(form_tier(v), 5 | 6));
         }
-        let paradox = d.id(variants[rng.below(variants.len())]);
+        let paradox = (!variants.is_empty()).then(|| d.id(variants[rng.below(variants.len())]));
 
         let content_ok = |c: CardId| cfg.content == ContentMode::AllVanilla || implemented(c);
         let universe: Vec<CardId> = d
@@ -157,7 +161,7 @@ impl Game {
             .filter(|c| c.tier >= 1 && (c.tier <= cfg.max_regular_tier || c.pools.tier7))
             .filter(|c| {
                 if c.id.starts_with("BG36_360t") {
-                    return c.cid == paradox;
+                    return paradox == Some(c.cid);
                 }
                 c.races.is_none() || c.races == Races::ALL || c.races.intersects(lobby)
             })
@@ -294,7 +298,7 @@ impl Game {
             next_eid: 0,
             lobby_races: lobby,
             deity: Some(deity),
-            paradox: Some(paradox),
+            paradox,
             universe,
             uidx: Default::default(),
             spell_universe,
@@ -318,7 +322,7 @@ impl Game {
             format!(
                 "lobby types {lobby:?}, deity {}, paradox {}",
                 d.get(deity).name,
-                d.get(paradox).id
+                paradox.map_or("none", |x| d.get(x).id.as_str())
             )
         });
         g
@@ -397,6 +401,7 @@ impl Game {
         pl.stats.tavern_spells_cast_turn = 0;
         pl.stats.cards_played_turn = 0;
         pl.stats.minions_played_turn = 0;
+        pl.stats.minions_bought_turn = 0;
         pl.stats.spellcraft_cast_turn = 0;
         pl.stats.elementals_played_turn = 0;
         pl.stats.battlecries_turn = 0;
@@ -479,21 +484,23 @@ impl Game {
         // Turn start order: Gold and upgrade discount -> temporary effects expire -> Tavern ->
         // trinket offer -> trinkets, then Hero Powers -> minions left to right (each gives its
         // Spellcraft spell as it comes up) -> scheduled -> hand -> triples.
-        let pl = &self.players[p];
-        let greater = if pl.greater_turn > 0 {
-            pl.greater_turn
-        } else {
-            greater
-        };
-        // Two separate tests: a Greater offer moved onto the Lesser turn (Marin with Ornate
-        // Clock) comes that turn too, on top of the Lesser one.
-        let greater_due = turn >= greater && !pl.greater_offered;
-        if turn == lesser {
-            self.offer_trinkets(p, CardKind::TrinketLesser);
-        }
-        if greater_due {
-            self.players[p].greater_offered = true;
-            self.offer_trinkets(p, CardKind::TrinketGreater);
+        if self.cfg.trinkets_enabled {
+            let pl = &self.players[p];
+            let greater = if pl.greater_turn > 0 {
+                pl.greater_turn
+            } else {
+                greater
+            };
+            // Two separate tests: a Greater offer moved onto the Lesser turn (Marin with Ornate
+            // Clock) comes that turn too, on top of the Lesser one.
+            let greater_due = greater > 0 && turn >= greater && !pl.greater_offered;
+            if lesser > 0 && turn == lesser {
+                self.offer_trinkets(p, CardKind::TrinketLesser);
+            }
+            if greater_due {
+                self.players[p].greater_offered = true;
+                self.offer_trinkets(p, CardKind::TrinketGreater);
+            }
         }
         // The Timewarped Tavern system (off in 36.6.3): everyone visits on the two turns.
         if self.cfg.timewarp_enabled && !self.cfg.experimental_mode {

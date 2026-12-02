@@ -206,6 +206,7 @@ fn purchases_expand_actual_hand_and_extra_actions_can_play_eleventh_card() {
         options: vec![(item, 1)],
         chronum: 2,
         major: false,
+        lock_gold: 0,
     });
     g.apply(0, Action::Choose(0)).unwrap();
     assert_eq!(g.players[0].hand.len(), 11);
@@ -252,6 +253,7 @@ fn tavern_visits_block_actions_and_suspend_ordinary_stat_watchers() {
 #[test]
 fn timewarp_takes_precedence_over_retained_turn_six_trinket() {
     let mut g = experiment(PATCH);
+    g.cfg.trinkets_enabled = true;
     g.turn = 5;
     g.start_turn();
     assert!(matches!(
@@ -349,7 +351,9 @@ fn baseline_keeps_default_contract_and_experimental_actions_are_opt_in() {
     assert!(RulesConfig::from_json(r#"{"experimental_mdoe":true}"#).is_err());
     let mut g = game(2);
     assert!(!g.cfg.experimental_mode);
-    assert!(!g.cfg.timewarp_enabled);
+    assert!(g.cfg.timewarp_enabled);
+    assert!(!g.cfg.trinkets_enabled);
+    assert!(!g.cfg.dark_gift_button_enabled);
     assert!(
         serde_json::to_value(RulesConfig::default())
             .unwrap()
@@ -484,6 +488,7 @@ fn full_hand_direct_purchase_triples_from_board_without_losing_the_golden() {
         options: vec![(item, 1)],
         chronum: 2,
         major: false,
+        lock_gold: 0,
     });
     g.apply(0, Action::Choose(0)).unwrap();
     assert!(g.players[0].board.is_empty());
@@ -572,6 +577,7 @@ fn purchased_turn_start_minion_does_not_replay_turn_start() {
         options: vec![(item, 1)],
         chronum: 2,
         major: true,
+        lock_gold: 0,
     });
     g.apply(0, Action::Choose(0)).unwrap();
     play_last(&mut g, 0);

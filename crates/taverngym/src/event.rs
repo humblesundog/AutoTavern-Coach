@@ -167,6 +167,26 @@ pub enum Event {
         card: CardId,
         eid: EntityId,
     },
+    /// A minion gained one Bonus Keyword (Patch 37.2: Driftaway Djinni, Crafty Cookfire,
+    /// Desert Duelist, Voidtouched Geopriestess).
+    BonusKeywordGained {
+        side: Side,
+        eid: EntityId,
+        kw: Kw,
+    },
+    /// A minion would have been summoned, but the warband was full (Saronite Colossus,
+    /// Catacomb Crasher, Thundering Abomination).
+    ExcessSummon {
+        side: Side,
+        card: CardId,
+        races: Races,
+    },
+    /// A friendly Divine Shield prevented `amount` damage (Timewarped Hardlight).
+    ShieldBlocked {
+        side: Side,
+        eid: EntityId,
+        amount: i32,
+    },
 }
 
 /// Bit per event kind; scripts declare which kinds they listen to.
@@ -196,6 +216,9 @@ pub mod ev {
     pub const CONSUMED: u32 = 1 << 22;
     pub const DISCOVERED: u32 = 1 << 23;
     pub const ATTACK_DONE: u32 = 1 << 24;
+    pub const BONUS_KW_GAINED: u32 = 1 << 25;
+    pub const EXCESS_SUMMON: u32 = 1 << 26;
+    pub const SHIELD_BLOCKED: u32 = 1 << 27;
 }
 
 impl Event {
@@ -226,6 +249,9 @@ impl Event {
             Event::Consumed { .. } => ev::CONSUMED,
             Event::Discovered { .. } => ev::DISCOVERED,
             Event::AttackDone { .. } => ev::ATTACK_DONE,
+            Event::BonusKeywordGained { .. } => ev::BONUS_KW_GAINED,
+            Event::ExcessSummon { .. } => ev::EXCESS_SUMMON,
+            Event::ShieldBlocked { .. } => ev::SHIELD_BLOCKED,
         }
     }
 
@@ -256,7 +282,10 @@ impl Event {
             | Event::GemPlayed { side, .. }
             | Event::Consumed { side, .. }
             | Event::Discovered { side, .. }
-            | Event::AttackDone { side, .. } => side,
+            | Event::AttackDone { side, .. }
+            | Event::BonusKeywordGained { side, .. }
+            | Event::ExcessSummon { side, .. }
+            | Event::ShieldBlocked { side, .. } => side,
         }
     }
 }

@@ -463,14 +463,7 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
 /// Keywords that transfer as "Bonus Keywords".
 pub fn bonus_keywords(kw: Kw) -> Kw {
     let mut out = Kw::NONE;
-    for k in [
-        Kw::TAUNT,
-        Kw::DIVINE_SHIELD,
-        Kw::WINDFURY,
-        Kw::REBORN,
-        Kw::VENOMOUS,
-        Kw::STEALTH,
-    ] {
+    for k in Kw::BONUS {
         if kw.has(k) {
             out.set(k);
         }

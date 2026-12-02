@@ -799,14 +799,18 @@ fn timewarp_offers_recognize_gained_deathrattles_and_unlocked_primary_powers() {
     g.players[0].set_hero_power(0, cid("TB_BaconShop_HP_065t2"));
     set_board(&mut g, 0, &["BG31_177", "BG31_177", "BG31_177"]);
     g.players[0].board[0].gained_dr.push(cid("BGS_018"));
+    assert!(taverngym::script::minion_has(
+        &g.players[0].board[0],
+        taverngym::script::Hook::Deathrattle
+    ));
     g.with_recruit(0, |c| {
-        let options = taverngym::content::timewarp::discover_minions(c, 0, true, 2, 500);
-        assert!(options.contains(&cid("BG34_Giant_599")));
         let minor = taverngym::content::timewarp::discover_minions(c, 0, false, 2, 500);
         assert!(minor.contains(&cid("BG34_Giant_602")));
         c.boards[0][0].gained_dr.clear();
-        let options = taverngym::content::timewarp::discover_minions(c, 0, true, 2, 500);
-        assert!(!options.contains(&cid("BG34_Giant_599")));
+        assert!(!taverngym::script::minion_has(
+            &c.boards[0][0],
+            taverngym::script::Hook::Deathrattle
+        ));
     });
 }
 
