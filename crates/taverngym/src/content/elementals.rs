@@ -333,5 +333,151 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                 ..E
             },
         ),
+        // ------------------------------------------------------------------ Patch 37.2 Elementals
+        // Crackling Cyclone: Divine Shield, Windfury.
+        ("BGS_119", E),
+        // Gentle Djinni: Taunt. Deathrattle: Get 1 (2) random Elementals.
+        (
+            "BGS_121",
+            Script {
+                deathrattle: Some(|c, me| {
+                    let tier = c.tier(me.side);
+                    for _ in 0..me.g() {
+                        if let Some(card) = c.random_minion(|d| {
+                            d.tier <= tier && d.races.intersects(Races::ELEMENTAL)
+                        }) {
+                            c.give_card(me.side, card);
+                        }
+                    }
+                }),
+                ..E
+            },
+        ),
+        // Tsunami Surfer: At the end of your turn, get 1 (2) random Elemental Invocations.
+        (
+            "BG37_015",
+            Script {
+                end_of_turn: Some(|c, me| give_random_invocations(c, me.side, me.g() as usize)),
+                ..E
+            },
+        ),
+        // Effusive Dancer: Battlecry and Deathrattle: Get 1 (2) random Elemental Invocations.
+        (
+            "BG37_016",
+            Script {
+                battlecry: Some(|c, me, _| give_random_invocations(c, me.side, me.g() as usize)),
+                deathrattle: Some(|c, me| give_random_invocations(c, me.side, me.g() as usize)),
+                ..E
+            },
+        ),
+        // Thunder Knight: When you sell this, get 1 (2) Command the Elements.
+        (
+            "BG37_013",
+            Script {
+                on_sell: Some(|c, me| give_n(c, me.side, "BG37_894", me.g() as usize)),
+                ..E
+            },
+        ),
+        // Driftaway Djinni: Whenever a friendly minion gains a Bonus Keyword, gain +3/+4 (twice).
+        (
+            "BG37_887",
+            Script {
+                on_event: Some(|c, me, e| {
+                    if matches!(e, Event::BonusKeywordGained { side, .. } if *side == me.side) {
+                        for _ in 0..me.g() {
+                            c.buff(me.eid, 3, 4);
+                        }
+                    }
+                }),
+                listens: ev::BONUS_KW_GAINED,
+                ..E
+            },
+        ),
+        // Crafty Cookfire: Mission: Once friendly minions gain Bonus Keywords 8 times,
+        // get 1 (2) Elementals of Surprise. (8 left!)
+        (
+            "BG37_886",
+            Script {
+                on_event: Some(|c, me, e| {
+                    if matches!(e, Event::BonusKeywordGained { side, .. } if *side == me.side)
+                        && c.advance_mission(me.side, me.eid, 1, 8)
+                    {
+                        give_n(c, me.side, "BG26_175", me.g() as usize);
+                    }
+                }),
+                listens: ev::BONUS_KW_GAINED,
+                shown: Some(|_, sh| vec![8, (8 - sh.counter()).max(0)]),
+                ..E
+            },
+        ),
+        // Wave Watcher: At the end of your turn, give your Elementals +3/+3 (twice).
+        // Repeat for each different Bonus Keyword in your warband.
+        (
+            "BG37_883",
+            Script {
+                end_of_turn: Some(|c, me| {
+                    let reps = 1 + distinct_bonus_keywords(c, me.side);
+                    for _ in 0..reps {
+                        for _ in 0..me.g() {
+                            for e in c.friendly_where(me.side, |m| m.is(Races::ELEMENTAL)) {
+                                c.buff(e, 3, 3);
+                            }
+                        }
+                    }
+                }),
+                ..E
+            },
+        ),
+        // Land Upheaver: Deathrattle: Give your Elementals +2/+2 (twice).
+        // (Improved by each Elemental you played this game!)
+        (
+            "BG37_014",
+            Script {
+                deathrattle: Some(|c, me| {
+                    let k = 2i32.saturating_add(
+                        c.player_ref(me.side).map_or(0, |p| p.stats.elementals_played),
+                    );
+                    for _ in 0..me.g() {
+                        for e in c.friendly_where(me.side, |m| m.is(Races::ELEMENTAL)) {
+                            c.buff(e, k, k);
+                        }
+                    }
+                }),
+                shown: Some(|c, sh| {
+                    let k = 2i32.saturating_add(
+                        c.player_ref(sh.side).map_or(0, |p| p.stats.elementals_played),
+                    );
+                    vec![k, k]
+                }),
+                ..E
+            },
+        ),
+        // Desert Duelist: Whenever a friendly minion gains a Bonus Keyword, give your minions +6/+6 (twice).
+        (
+            "BG37_888",
+            Script {
+                on_event: Some(|c, me, e| {
+                    if matches!(e, Event::BonusKeywordGained { side, .. } if *side == me.side) {
+                        for _ in 0..me.g() {
+                            for e in c.friendly(me.side) {
+                                c.buff(e, 6, 6);
+                            }
+                        }
+                    }
+                }),
+                listens: ev::BONUS_KW_GAINED,
+                ..E
+            },
+        ),
     ]
+}
+
+const INVOCATIONS: [&str; 4] = ["BG37_890", "BG37_891", "BG37_892", "BG37_893"];
+
+fn give_random_invocations(c: &mut Ctx, side: Side, n: usize) {
+    for _ in 0..n {
+        if let Some(&id) = c.g.rng.pick(&INVOCATIONS) {
+            c.give_card(side, cid(id));
+        }
+    }
 }

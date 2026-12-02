@@ -404,7 +404,186 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                 })
             },
         ),
+        // ------------------------------------------------------------------ Patch 37.2 spells
+        // Invocation of Earth: Give a minion +3/+3. If it's an Elemental, also give it Taunt until next turn.
+        (
+            "BG37_891",
+            Script {
+                shown: Some(|c, sh| shown_spell_stats(c, sh, 3, 3)),
+                ..tsp(ANY, |c, me, t| invocation(c, me, t, 3, 3, Kw::TAUNT))
+            },
+        ),
+        // Invocation of Fire: Give a minion +4/+4. If it's an Elemental, also give it Reborn until next turn.
+        (
+            "BG37_892",
+            Script {
+                shown: Some(|c, sh| shown_spell_stats(c, sh, 4, 4)),
+                ..tsp(ANY, |c, me, t| invocation(c, me, t, 4, 4, Kw::REBORN))
+            },
+        ),
+        // Invocation of Air: Give a minion +5/+5. If it's an Elemental, also give it Windfury until next turn.
+        (
+            "BG37_893",
+            Script {
+                shown: Some(|c, sh| shown_spell_stats(c, sh, 5, 5)),
+                ..tsp(ANY, |c, me, t| invocation(c, me, t, 5, 5, Kw::WINDFURY))
+            },
+        ),
+        // Invocation of Water: Give a minion +6/+6. If it's an Elemental, also give it Divine Shield until next turn.
+        (
+            "BG37_890",
+            Script {
+                shown: Some(|c, sh| shown_spell_stats(c, sh, 6, 6)),
+                ..tsp(ANY, |c, me, t| invocation(c, me, t, 6, 6, Kw::DIVINE_SHIELD))
+            },
+        ),
+        // Command the Elements: Get all 4 Elemental Invocations.
+        (
+            "BG37_894",
+            sp(|c, me, _| {
+                for id in ["BG37_891", "BG37_892", "BG37_893", "BG37_890"] {
+                    c.give_card(me.side, cid(id));
+                }
+            }),
+        ),
+        // Goldrinn's Blessing: Your Beasts have +1/+1 this game (wherever they are).
+        (
+            "BG37_320",
+            Script {
+                shown: Some(|c, sh| shown_spell_stats(c, sh, 1, 1)),
+                ..sp(|c, me, _| {
+                    let (ea, eh) = if is_tavern_spell_instance(me.card, me.data) {
+                        c.spell_extra(me.side)
+                    } else {
+                        (0, 0)
+                    };
+                    let da = 1i32.saturating_add(ea);
+                    let dh = 1i32.saturating_add(eh);
+                    c.bump_player_stat(me.side, |st| {
+                        st.beasts_atk = st.beasts_atk.saturating_add(da);
+                        st.beasts_hp = st.beasts_hp.saturating_add(dh);
+                    });
+                })
+            },
+        ),
+        // Echoing Roar: Give a friendly minion "At the end of your turn, gain +3/+3."
+        (
+            "BG28_814",
+            Script {
+                spell: Some(|c, me, t| {
+                    if let Some(m) = c.find_any_mut(t) {
+                        m.attached.push(me.card);
+                    }
+                }),
+                spell_target: TargetSpec::Friendly,
+                end_of_turn: Some(|c, me| c.buff(me.eid, 3, 3)),
+                ..E
+            },
+        ),
+        // Dragonstorm: Give your Dragons "At the end of your turn, gain +2/+2."
+        (
+            "BG37_311",
+            Script {
+                spell: Some(|c, me, _| {
+                    for e in c.friendly_where(me.side, |m| m.is(Races::DRAGON)) {
+                        if let Some(m) = c.minion_mut(e) {
+                            m.attached.push(me.card);
+                        }
+                    }
+                }),
+                end_of_turn: Some(|c, me| c.buff(me.eid, 2, 2)),
+                ..E
+            },
+        ),
+        // Unholy Ritual: Give an Undead "Deathrattle: Summon two 1/1 Skeletons."
+        (
+            "BG37_900",
+            Script {
+                spell: Some(|c, me, t| {
+                    if let Some(m) = c.find_any_mut(t) {
+                        m.gained_dr.push(me.card);
+                    }
+                }),
+                spell_target: TargetSpec::AnyRace(Races::UNDEAD),
+                deathrattle: Some(|c, me| {
+                    c.summon_card(me.side, me.pos, cid("BG_ICC_026t"), 2);
+                }),
+                ..E
+            },
+        ),
+        // Sanctify: Give your minions with Divine Shield +4 Attack.
+        (
+            "BG33_817",
+            Script {
+                shown: Some(|c, sh| vec![c.spell_extra(sh.side).0.saturating_add(4)]),
+                ..sp(|c, me, _| {
+                    let targets: Vec<EntityId> = c.boards[me.side]
+                        .iter()
+                        .filter(|m| m.alive() && m.has(Kw::DIVINE_SHIELD))
+                        .map(|m| m.eid)
+                        .collect();
+                    for e in targets {
+                        spell_buff(c, me, e, 4, 0);
+                    }
+                })
+            },
+        ),
+        // Deepwater Clan: Give a minion +2/+2. Give your Murlocs +2/+2.
+        (
+            "BG35_149",
+            Script {
+                shown: Some(|c, sh| shown_spell_pairs(c, sh, &[(2, 2), (2, 2)])),
+                ..tsp(ANY, |c, me, t| {
+                    spell_buff(c, me, t, 2, 2);
+                    for e in c.friendly_where(me.side, |m| m.is(Races::MURLOC)) {
+                        spell_buff(c, me, e, 2, 2);
+                    }
+                })
+            },
+        ),
+        // Tumultuous Growth: Choose a minion. Cast 2 random Tavern spells (targeting it if possible).
+        (
+            "BG37_901",
+            tsp(ANY, |c, me, t| {
+                let tier = c.tier(me.side);
+                for _ in 0..2 {
+                    let Some(sp_card) = c.random_spell(|d| d.tier <= tier && d.cid != me.card)
+                    else {
+                        break;
+                    };
+                    let spec = script(sp_card).map_or(TargetSpec::None, |s| s.spell_target);
+                    let target = if spec == TargetSpec::None {
+                        0
+                    } else {
+                        let legal = c.legal_targets(me.side, spec, 0);
+                        if legal.contains(&t) {
+                            t
+                        } else if let Some(&pick) = c.g.rng.pick(&legal) {
+                            pick
+                        } else {
+                            continue;
+                        }
+                    };
+                    let opt = if db().get(sp_card).mech.has(crate::types::Mech::CHOOSE_ONE) {
+                        if c.g.rng.chance(1, 2) { 0 } else { 1 }
+                    } else {
+                        0
+                    };
+                    c.cast_spell(me.side, sp_card, 0, target, opt);
+                }
+            }),
+        ),
     ]
+}
+
+fn invocation(c: &mut Ctx, me: Me, t: EntityId, a: i32, h: i32, kw: Kw) {
+    spell_buff(c, me, t, a, h);
+    let is_elem = c
+        .find_any(t)
+        .is_some_and(|m| m.races.intersects(Races::ELEMENTAL));
+    if is_elem {
+        c.give_kw_temp(t, kw);
+    }
 }
 
 /// `Script::shown` of a Tavern spell whose text has several "+atk/+hp" pairs that all go
@@ -554,6 +733,10 @@ pub fn make_golden(m: &mut Minion) {
         if let Some(f) = s.on_create {
             f(m);
         }
+    }
+    if db().get(g).mech.has(crate::types::Mech::MISSION) && m.mission_done {
+        m.mission_done = false;
+        m.counter = 0;
     }
     if let Some((f, part)) = part {
         m.counter = 0;

@@ -238,3 +238,63 @@ fn player_bonuses_for_automaton_pain_promoter_and_tw_duke() {
         assert_eq!((c.boards[0][0].atk, c.boards[0][0].hp), (4 + 8, 4 + 8));
     });
 }
+
+#[test]
+fn m3a_batch1_spells_and_elementals() {
+    // 1. Invocations + Driftaway Djinni + Crafty Cookfire + Desert Duelist (BonusKeywordGained).
+    let mut g = game(37220);
+    set_board(&mut g, 0, &["BG37_887", "BG37_886", "BG37_888", "BGS_119"]);
+    // Give Invocation of Earth (Taunt) -> targets BGS_119 (Elemental) -> triggers BonusKeywordGained.
+    give(&mut g, 0, "BG37_891");
+    cast_on(&mut g, 0, 3);
+    assert!(g.players[0].board[3].has(Kw::TAUNT));
+    // Driftaway Djinni: 6/5 + 3/4 (self) + 6/6 (Desert Duelist) = 15/15.
+    assert_eq!(stats(&g, 0)[0], (15, 15));
+    // Crafty Cookfire progress = 1/8.
+    assert_eq!(g.players[0].board[1].counter, 1);
+
+    // 2. Goldrinn's Blessing buffs Beasts everywhere (+1/+1).
+    let mut g = game(37221);
+    set_board(&mut g, 0, &["BG37_325"]); // 1/1 Beast
+    give(&mut g, 0, "BG37_320");
+    play_last(&mut g, 0);
+    assert_eq!(stats(&g, 0)[0], (2, 2));
+    let fresh_beast = minion(&mut g, 0, "BG37_325");
+    assert_eq!((fresh_beast.atk, fresh_beast.hp), (2, 2));
+
+    // 3. Echoing Roar (+3/+3 EOT) & Dragonstorm (+2/+2 EOT on Dragons).
+    let mut g = game(37222);
+    set_board(&mut g, 0, &["BG28_590", "BG37_400"]); // Dragon 0/3, Neutral 2/3
+    give(&mut g, 0, "BG28_814");
+    cast_on(&mut g, 0, 1);
+    give(&mut g, 0, "BG37_311");
+    play_last(&mut g, 0);
+    g.with_recruit(0, |c| {
+        c.run_board_hook(0, |s| s.end_of_turn, 1, "eot");
+    });
+    // Dragon gets +2/+2 from Dragonstorm (BG28_590 script added in Batch 4); Neutral gets +3/+3.
+    assert_eq!(stats(&g, 0)[0], (2, 5));
+    assert_eq!(stats(&g, 0)[1], (5, 6));
+
+    // 4. Unholy Ritual attaches Deathrattle: Summon two 1/1 Skeletons.
+    let mut g = game(37223);
+    set_board(&mut g, 0, &["BG37_041"]); // Undead 3/3
+    give(&mut g, 0, "BG37_900");
+    cast_on(&mut g, 0, 0);
+    {
+        let mut c = combat_ctx(&mut g);
+        let e = c.boards[0][0].eid;
+        c.destroy(e);
+        c.resolve_deaths();
+        assert_eq!(c.boards[0].len(), 2);
+        assert!(c.boards[0].iter().all(|m| m.card == cid("BG_ICC_026t")));
+    }
+
+    // 5. Wave Watcher (repeats for each different Bonus Keyword in warband).
+    let mut g = game(37224);
+    set_board(&mut g, 0, &["BG37_883", "BGS_119"]); // BGS_119 has Divine Shield + Windfury = 2 distinct bonus kws -> 1+2=3 triggers -> +9/+9
+    g.with_recruit(0, |c| {
+        c.run_board_hook(0, |s| s.end_of_turn, 1, "eot");
+    });
+    assert_eq!(stats(&g, 0), vec![(4 + 9, 8 + 9), (2 + 9, 1 + 9)]);
+}
