@@ -273,8 +273,8 @@ fn m3a_batch1_spells_and_elementals() {
     g.with_recruit(0, |c| {
         c.run_board_hook(0, |s| s.end_of_turn, 1, "eot");
     });
-    // Dragon gets +2/+2 from Dragonstorm (BG28_590 script added in Batch 4); Neutral gets +3/+3.
-    assert_eq!(stats(&g, 0)[0], (2, 5));
+    // Dragon gets +1/+1 (BG28_590) + +2/+2 (Dragonstorm) = 3/6; Neutral gets +3/+3.
+    assert_eq!(stats(&g, 0)[0], (3, 6));
     assert_eq!(stats(&g, 0)[1], (5, 6));
 
     // 4. Unholy Ritual attaches Deathrattle: Summon two 1/1 Skeletons.
@@ -441,4 +441,53 @@ fn m3a_batch3_mechs_and_undead() {
         attack_now(&mut c, 0, a);
     }
     assert_eq!(g.players[0].stats.spell_atk, 1);
+}
+
+#[test]
+fn m3a_batch4_beasts_and_dragons() {
+    // 1. Goldrinn 37.2 gives Beasts +5/+5 this game (wherever they are).
+    let mut g = game(37240);
+    set_board(&mut g, 0, &["BGS_018", "BG37_325"]);
+    {
+        let mut c = combat_ctx(&mut g);
+        let e = c.boards[0][0].eid;
+        c.destroy(e);
+        c.resolve_deaths();
+        assert_eq!((c.boards[0][0].atk, c.boards[0][0].hp), (6, 6));
+    }
+    assert_eq!(stats(&g, 0)[1], (6, 6));
+    assert_eq!(minion(&mut g, 0, "BG37_325").atk, 6);
+
+    // 2. Elder Moonbeast buffs Beasts +2/+2 this game when targeted by a spell;
+    //    U'cha summons a (2 + spells_cast)/(2 + spells_cast) Monkey.
+    let mut g = game(37241);
+    set_board(&mut g, 0, &["BG37_328", "BG37_330"]);
+    give(&mut g, 0, "BG28_897"); // Tavern Dish Banana
+    cast_on(&mut g, 0, 0);
+    assert_eq!(g.players[0].stats.beasts_atk, 2);
+    {
+        let mut c = combat_ctx(&mut g);
+        let u = c.boards[0][1].eid;
+        c.destroy(u);
+        c.resolve_deaths();
+        // Monkey base = 3/3 (2 + 1 Tavern spell) + 2/2 Beasts bonus = 5/5!
+        let m = &c.boards[0][1];
+        assert_eq!(m.card, cid("BG37_330t"));
+        assert_eq!((m.atk, m.hp), (5, 5));
+    }
+
+    // 3. Future Fighter discounts next Battlecry minion buy by 1; Scaled Sovereign refreshes on Dragon play.
+    let mut g = game(37242);
+    set_board(&mut g, 0, &["BG37_009", "BG37_011"]);
+    g.with_recruit(0, |c| {
+        c.run_board_hook(0, |s| s.end_of_turn, 1, "eot");
+    });
+    assert_eq!(g.players[0].stats.battlecry_discount_left, 1);
+    // Activate Scaled Sovereign -> activations = 1; play a Dragon -> refreshed to 0!
+    g.players[0].gold = 10;
+    g.apply(0, Action::Activate(1)).unwrap();
+    assert_eq!(g.players[0].board[1].activations, 1);
+    give(&mut g, 0, "BG28_590");
+    play_last(&mut g, 0);
+    assert_eq!(g.players[0].board[1].activations, 0);
 }

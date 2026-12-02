@@ -29,20 +29,10 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                 ..E
             },
         ),
-        // Treasure Parrot: once this deals 35 damage, get 1 (2) Golden Touch. Fires once; a
-        // golden made from Parrots can fire again, starting from the unfired copy closest
-        // to 35.
+        // Treasure Parrot (Patch 37.2): Mission: Once this deals 35 damage, get 1 (2) Golden Touch.
         (
             "BG36_763",
             Script {
-                on_merge: Some(|g, parts| {
-                    g.counter = parts
-                        .iter()
-                        .map(|m| m.counter)
-                        .filter(|c| *c < 35)
-                        .max()
-                        .unwrap_or(0);
-                }),
                 on_event: Some(|c, me, e| {
                     let Event::Damaged { amount, source, .. } = e else {
                         return;
@@ -50,14 +40,12 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                     if *source != me.eid || *amount <= 0 {
                         return;
                     }
-                    let before = c.minion(me.eid).map(|m| m.counter).unwrap_or(0);
-                    let after = c.counter_perm(me.side, me.eid, *amount);
-                    if before < 35 && after >= 35 {
+                    if c.advance_mission(me.side, me.eid, *amount, 35) {
                         give_n(c, me.side, "BG28_830", me.g() as usize);
                     }
                 }),
                 listens: ev::DAMAGED,
-                // "Once this deals 35 damage, get a Golden Touch. (35 left!)"
+                // "Mission: Once this deals 35 damage, get a Golden Touch. (35 left!)"
                 shown: Some(|_, sh| vec![35, (35 - sh.counter()).max(0)]),
                 ..E
             },
@@ -106,8 +94,8 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                 ..E
             },
         ),
-        // Lurking Leviathan: whenever you summon a Beast, give it +3 (+6) Attack and improve
-        // this permanently: each improvement adds the base amount again (+3, +6, +9...).
+        // Lurking Leviathan (Patch 37.2): whenever you summon a Beast, give it +2 (+4) Attack and
+        // improve this permanently: each improvement adds the base amount again (+2, +4, +6...).
         (
             "BG35_602",
             Script {
@@ -122,14 +110,13 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                         return;
                     }
                     let k = c.minion(me.eid).map(|m| m.counter).unwrap_or(0);
-                    c.buff(*eid, 3 * (me.g() + k), 0);
+                    c.buff(*eid, 2 * (me.g() + k), 0);
                     c.counter_perm(me.side, me.eid, me.g());
                 }),
                 listens: ev::SUMMONED,
                 flags: flag::IMPROVES,
-                // "Whenever you summon a Beast, give it +3 Attack and improve this
-                // permanently."
-                shown: Some(|_, sh| vec![3 * (sh.g().saturating_add(sh.counter()))]),
+                // "Whenever you summon a Beast, give it +2 Attack and improve this permanently."
+                shown: Some(|_, sh| vec![2 * (sh.g().saturating_add(sh.counter()))]),
                 ..E
             },
         ),
@@ -232,6 +219,204 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                 }),
                 // "When you sell this, Discover a Tier 1 minion. (Improves each turn!)"
                 shown: Some(|_, sh| vec![sh.counter().saturating_add(1).clamp(1, 6)]),
+                ..E
+            },
+        ),
+        // ------------------------------------------------------------------ Patch 37.2 Beasts
+        // Manasaber: Deathrattle: Summon two (four) 0/1 Cublings with Taunt.
+        (
+            "BG26_800",
+            Script {
+                deathrattle: Some(|c, me| summon_n(c, me, "BG26_800t", (2 * me.g()) as usize, false)),
+                ..E
+            },
+        ),
+        // Alleycat: Battlecry: Summon a 1/1 (2/2) Cat.
+        (
+            "BG_CFM_315",
+            Script {
+                battlecry: Some(|c, me, _| summon_n(c, me, "BG_CFM_315t", 1, me.golden)),
+                ..E
+            },
+        ),
+        // Monstrous Macaw: Rally: Trigger your left-most Deathrattle (twice) (except this minion's).
+        (
+            "BGS_078",
+            Script {
+                rally: Some(|c, me, _| {
+                    let target = c.boards[me.side]
+                        .iter()
+                        .find(|m| {
+                            m.alive()
+                                && m.eid != me.eid
+                                && crate::script::minion_has(m, crate::script::Hook::Deathrattle)
+                        })
+                        .map(|m| m.eid);
+                    if let Some(t) = target {
+                        for _ in 0..me.g() {
+                            c.trigger_deathrattles(me.side, t);
+                        }
+                    }
+                }),
+                ..E
+            },
+        ),
+        // Young Mukla: Battlecry: Get 2 (4) Tavern Dish Bananas.
+        (
+            "BG37_325",
+            Script {
+                battlecry: Some(|c, me, _| give_n(c, me.side, "BG28_897", (2 * me.g()) as usize)),
+                ..E
+            },
+        ),
+        // Great Wolf Cub: Battlecry: Get 1 (2) Goldrinn's Blessings.
+        (
+            "BG37_322",
+            Script {
+                battlecry: Some(|c, me, _| give_n(c, me.side, "BG37_320", me.g() as usize)),
+                ..E
+            },
+        ),
+        // Flying Monkey: Deathrattle: Get 2 (4) Tavern Dish Bananas.
+        (
+            "BG37_326",
+            Script {
+                deathrattle: Some(|c, me| give_n(c, me.side, "BG28_897", (2 * me.g()) as usize)),
+                ..E
+            },
+        ),
+        // Cunning Chameleon: Activate (2): Discover 1 (2) Deathrattle minions. Copy their Deathrattles until next turn.
+        (
+            "BG37_321",
+            Script {
+                activate: Some((2, TargetSpec::None, |c, me, _| {
+                    c.set_card_data(me.side, me.card, me.eid as i32);
+                    let tier = c.tier(me.side);
+                    for _ in 0..me.g() {
+                        c.discover_minion(me.side, me.card, 3, |d| {
+                            d.tier <= tier && d.mech.has(crate::types::Mech::DEATHRATTLE)
+                        });
+                    }
+                })),
+                discover_pick: Some(|c, side, source, item| {
+                    let host = c.card_data(side, source) as EntityId;
+                    if host != 0
+                        && let Some(m) = c.minion_mut(host)
+                    {
+                        m.gained_dr.push(item.card());
+                        m.counter = m.counter.saturating_add(1);
+                        return None;
+                    }
+                    Some(item)
+                }),
+                start_of_turn: Some(|c, me| {
+                    if let Some(m) = c.minion_mut(me.eid) {
+                        let drop = (m.counter.max(0) as usize).min(m.gained_dr.len());
+                        let keep = m.gained_dr.len() - drop;
+                        m.gained_dr.truncate(keep);
+                        m.counter = 0;
+                    }
+                }),
+                ..E
+            },
+        ),
+        // Great Direwolf: Rally: Get 1 (2) Goldrinn's Blessings.
+        (
+            "BG37_327",
+            Script {
+                rally: Some(|c, me, _| give_n(c, me.side, "BG37_320", me.g() as usize)),
+                ..E
+            },
+        ),
+        // U'cha the Mighty: Deathrattle: Summon a 2/2 (4/4) Monkey.
+        // (Improved by each Tavern spell you've cast this game!)
+        (
+            "BG37_330",
+            Script {
+                deathrattle: Some(|c, me| {
+                    let cast = c
+                        .player_ref(me.side)
+                        .map_or(0, |p| p.stats.tavern_spells_cast);
+                    let k = me.g().saturating_mul(2i32.saturating_add(cast));
+                    let spawned = c.summon_card(me.side, me.pos, cid("BG37_330t"), 1);
+                    for e in spawned {
+                        let extra = k.saturating_sub(1);
+                        if extra > 0 {
+                            c.buff(e, extra, extra);
+                        }
+                    }
+                }),
+                shown: Some(|c, sh| {
+                    let cast = c
+                        .player_ref(sh.side)
+                        .map_or(0, |p| p.stats.tavern_spells_cast);
+                    let k = sh.g().saturating_mul(2i32.saturating_add(cast));
+                    vec![k, k]
+                }),
+                ..E
+            },
+        ),
+        // Ribbiting Magician: Avenge (4): Your Tavern spells give an extra +1/+2 (+2/+4) this game.
+        (
+            "BG37_323",
+            Script {
+                avenge: Some((4, 4, |c, me| {
+                    c.bump_player_stat(me.side, |st| {
+                        st.spell_atk = st.spell_atk.saturating_add(me.g());
+                        st.spell_hp = st.spell_hp.saturating_add(2 * me.g());
+                    });
+                })),
+                ..E
+            },
+        ),
+        // Loti, Devilsaur Form: Mission: Once this deals 60 damage, get 1 (2) random Tier 7 minions. (60 left!)
+        (
+            "BG37_324",
+            Script {
+                on_event: Some(|c, me, e| {
+                    let Event::Damaged { amount, source, .. } = e else {
+                        return;
+                    };
+                    if *source != me.eid || *amount <= 0 {
+                        return;
+                    }
+                    if c.advance_mission(me.side, me.eid, *amount, 60) {
+                        let lobby = c.g.lobby_races;
+                        let pool: Vec<CardId> = db()
+                            .iter()
+                            .filter(|d| {
+                                d.pools.tier7
+                                    && d.normal.is_none()
+                                    && (d.races.is_none() || d.races.intersects(lobby))
+                            })
+                            .map(|d| d.cid)
+                            .collect();
+                        for _ in 0..me.g() {
+                            if let Some(&card) = c.g.rng.pick(&pool) {
+                                c.give_card(me.side, card);
+                            }
+                        }
+                    }
+                }),
+                listens: ev::DAMAGED,
+                shown: Some(|_, sh| vec![60, (60 - sh.counter()).max(0)]),
+                ..E
+            },
+        ),
+        // Elder Moonbeast: Whenever you cast a spell on this, give your Beasts +2/+2 (+4/+4) this game (wherever they are).
+        (
+            "BG37_328",
+            Script {
+                on_event: Some(|c, me, e| {
+                    if aimed_at_me(c, me, e) {
+                        let k = 2 * me.g();
+                        c.bump_player_stat(me.side, |st| {
+                            st.beasts_atk = st.beasts_atk.saturating_add(k);
+                            st.beasts_hp = st.beasts_hp.saturating_add(k);
+                        });
+                    }
+                }),
+                listens: ev::SPELL_CAST,
                 ..E
             },
         ),

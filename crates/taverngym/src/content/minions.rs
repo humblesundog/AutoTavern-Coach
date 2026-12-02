@@ -979,14 +979,12 @@ fn cutthroat_kthir(c: &mut Ctx, me: Me, e: &Event) {
 /// Goldrinn: Beasts have +7/+7 until next turn -- in combat a combat-wide aura, so Beasts summoned
 /// later get it too (33.2.2 wording "rest of this combat").
 fn goldrinn(c: &mut Ctx, me: Me) {
-    let k = 7 * me.g();
-    if c.combat {
-        c.cs[me.side].beast_atk_aura += k;
-        c.cs[me.side].beast_hp_aura += k;
-    }
-    for e in c.friendly_where(me.side, |m| m.is(Races::BEAST)) {
-        c.buff_temp(e, k, k);
-    }
+    // Patch 37.2: Deathrattle: Your Beasts have +5/+5 (+10/+10) this game (wherever they are).
+    let k = 5 * me.g();
+    c.bump_player_stat(me.side, |st| {
+        st.beasts_atk = st.beasts_atk.saturating_add(k);
+        st.beasts_hp = st.beasts_hp.saturating_add(k);
+    });
 }
 
 fn ghastcoiler(c: &mut Ctx, me: Me) {

@@ -138,22 +138,20 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
 /// Phase 1 Dragons.
 pub fn scripts_p1() -> Vec<(&'static str, Script)> {
     vec![
-        // Scarlet Survivor: once this reaches 6 Attack, gain Divine Shield (counter = done).
+        // Scarlet Survivor (Patch 37.2): Mission: Once this reaches 6 Attack, gain Divine Shield permanently.
         (
             "BG35_814",
             Script {
                 on_stats: Some(|c, me| {
-                    if let Some(m) = c.minion_mut(me.eid)
-                        && m.counter == 0
-                        && m.atk >= 6
+                    if c.minion(me.eid).is_some_and(|m| !m.mission_done && m.atk >= 6)
+                        && c.complete_mission(me.side, me.eid)
                     {
-                        m.counter = 1;
-                        c.give_kw(me.eid, Kw::DIVINE_SHIELD);
+                        c.give_kw_perm(me.side, me.eid, Kw::DIVINE_SHIELD);
                     }
                 }),
                 on_create: Some(|m| {
                     if m.atk >= 6 {
-                        m.counter = 1;
+                        m.mission_done = true;
                         m.give(Kw::DIVINE_SHIELD);
                     }
                 }),
@@ -286,6 +284,191 @@ pub fn scripts_p1() -> Vec<(&'static str, Script)> {
                 // "Give your minions +3/+2. Repeat for your Dragons. Repeat for your minions
                 // with Divine Shield."
                 shown: Some(|c, sh| shown_spell_stats(c, sh, 3, 2)),
+                ..E
+            },
+        ),
+        // ------------------------------------------------------------------ Patch 37.2 Dragons
+        // Emerald Proto-Whelp: At the end of your turn, gain +1/+1 (+2/+2).
+        (
+            "BG28_590",
+            Script {
+                end_of_turn: Some(|c, me| c.buff(me.eid, me.g(), me.g())),
+                ..E
+            },
+        ),
+        // Future Fighter: At the end of your turn, reduce the cost of the next 1 (2) Battlecry minions you buy by (1).
+        (
+            "BG37_009",
+            Script {
+                end_of_turn: Some(|c, me| {
+                    c.bump_player_stat(me.side, |st| {
+                        st.battlecry_discount_left =
+                            st.battlecry_discount_left.saturating_add(me.g());
+                    });
+                }),
+                ..E
+            },
+        ),
+        // Reverber Drake: Battlecry: Cast Echoing Roar on a friendly Dragon (twice).
+        (
+            "BG31_300",
+            Script {
+                battlecry: Some(|c, me, t| {
+                    if t == 0 {
+                        return;
+                    }
+                    for _ in 0..me.g() {
+                        c.cast_spell(me.side, cid("BG28_814"), 0, t, 0);
+                    }
+                }),
+                battlecry_target: TargetSpec::FriendlyRace(Races::DRAGON),
+                ..E
+            },
+        ),
+        // Twilight Traverser: At the end of your turn, get 1 (2) random Chromadrakes.
+        (
+            "BG37_012",
+            Script {
+                end_of_turn: Some(|c, me| {
+                    for _ in 0..me.g() {
+                        if let Some(&id) = c.g.rng.pick(&CHROMADRAKES) {
+                            c.give_card(me.side, cid(id));
+                        }
+                    }
+                }),
+                ..E
+            },
+        ),
+        // Timeless Mount: Deathrattle and Rally: Get 1 (2) Echoing Roars.
+        (
+            "BG37_304",
+            Script {
+                deathrattle: Some(|c, me| give_n(c, me.side, "BG28_814", me.g() as usize)),
+                rally: Some(|c, me, _| give_n(c, me.side, "BG28_814", me.g() as usize)),
+                ..E
+            },
+        ),
+        // Nether Drake: At the end of your turn, give your Dragons +2/+2 (+4/+4) and improve this.
+        (
+            "BG24_003",
+            Script {
+                end_of_turn: Some(|c, me| {
+                    let k = 2i32.saturating_mul(
+                        me.g()
+                            .saturating_add(c.minion(me.eid).map_or(0, |m| m.counter)),
+                    );
+                    for t in c.friendly_where(me.side, |m| m.is(Races::DRAGON)) {
+                        c.buff(t, k, k);
+                    }
+                    c.counter_perm(me.side, me.eid, me.g());
+                }),
+                flags: flag::IMPROVES,
+                shown: Some(|_, sh| {
+                    let k = 2i32.saturating_mul(sh.g().saturating_add(sh.counter()));
+                    vec![k, k]
+                }),
+                ..E
+            },
+        ),
+        // Ignition Specialist: At the end of your turn, get 2 (4) random Tavern spells.
+        (
+            "BG28_595",
+            Script {
+                end_of_turn: Some(|c, me| {
+                    let tier = c.tier(me.side);
+                    for _ in 0..2 * me.g() {
+                        if let Some(sp) = c.random_spell(|d| d.tier <= tier) {
+                            c.give_card(me.side, sp);
+                        }
+                    }
+                }),
+                ..E
+            },
+        ),
+        // Efficient Engineer: Activate (1): Trigger another friendly minion's end of turn effects (twice).
+        (
+            "BG31_301",
+            Script {
+                activate: Some((1, TargetSpec::FriendlyOther, |c, me, t| {
+                    let mult = c.end_of_turn_mult(me.side) * (me.g() as u32);
+                    let Some((card, golden, attached)) = c
+                        .minion(t)
+                        .map(|m| (m.card, m.golden, m.attached.clone()))
+                    else {
+                        return;
+                    };
+                    let cards: Vec<CardId> =
+                        std::iter::once(card).chain(attached).collect();
+                    for _ in 0..mult {
+                        for cid_part in &cards {
+                            if let Some(fx) = script(*cid_part).and_then(|s| s.end_of_turn) {
+                                let pos = c.locate(t).map_or(0, |(_, i)| i);
+                                let sub = Me {
+                                    side: me.side,
+                                    eid: t,
+                                    card: *cid_part,
+                                    golden,
+                                    opt: 0,
+                                    pos,
+                                    data: 0,
+                                };
+                                fx(c, sub);
+                            }
+                        }
+                    }
+                })),
+                ..E
+            },
+        ),
+        // Fire-forged Evoker: Start of Combat: Give your Dragons +2/+2 (+4/+4).
+        // Improves permanently after you cast a Tavern spell.
+        (
+            "BG32_822",
+            Script {
+                start_of_combat: Some(|c, me| {
+                    let k = 2i32.saturating_mul(
+                        me.g()
+                            .saturating_add(c.minion(me.eid).map_or(0, |m| m.counter)),
+                    );
+                    for t in c.friendly_where(me.side, |m| m.is(Races::DRAGON)) {
+                        c.buff(t, k, k);
+                    }
+                }),
+                on_event: Some(|c, me, e| {
+                    if matches!(e, Event::SpellCast { side, tavern: true, .. } if *side == me.side)
+                    {
+                        c.counter_perm(me.side, me.eid, me.g());
+                    }
+                }),
+                listens: ev::SPELL_CAST,
+                flags: flag::IMPROVES,
+                shown: Some(|_, sh| {
+                    let k = 2i32.saturating_mul(sh.g().saturating_add(sh.counter()));
+                    vec![k, k]
+                }),
+                ..E
+            },
+        ),
+        // Scaled Sovereign: Activate (2): Cast Dragonstorm (twice). After you play a Dragon, refresh this.
+        (
+            "BG37_011",
+            Script {
+                activate: Some((2, TargetSpec::None, |c, me, _| {
+                    for _ in 0..me.g() {
+                        c.cast_spell(me.side, cid("BG37_311"), 0, 0, 0);
+                    }
+                })),
+                on_event: Some(|c, me, e| {
+                    if let Event::Played { side, played, .. } = e
+                        && *side == me.side
+                        && played.source != me.eid
+                        && played.races.intersects(Races::DRAGON)
+                        && let Some(m) = c.minion_mut(me.eid)
+                    {
+                        m.activations = 0;
+                    }
+                }),
+                listens: ev::PLAYED,
                 ..E
             },
         ),
