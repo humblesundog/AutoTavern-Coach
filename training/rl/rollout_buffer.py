@@ -57,7 +57,15 @@ class AsyncSlotRolloutBuffer:
         values: np.ndarray,
     ) -> None:
         """Record decisions for slots that were ready on this step."""
-        f_cast = features.astype(self.feat_dtype, copy=False)
+        if self.feat_dtype == np.float16:
+            f_clean = np.clip(
+                np.nan_to_num(features, nan=0.0, posinf=60000.0, neginf=-60000.0),
+                -60000.0,
+                60000.0,
+            )
+        else:
+            f_clean = np.nan_to_num(features, nan=0.0, posinf=1e6, neginf=-1e6)
+        f_cast = f_clean.astype(self.feat_dtype, copy=False)
         for idx, s in enumerate(slot_indices):
             self._open[int(s)].append(
                 {
