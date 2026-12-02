@@ -84,6 +84,7 @@ mod tier7;
 pub mod timewarp;
 pub mod trinket_offers;
 mod trinkets;
+mod tw_37_2;
 mod tw_beasts;
 mod tw_demons;
 mod tw_dragons_pirates;
@@ -203,6 +204,7 @@ pub fn all_scripts() -> Vec<(&'static str, Script)> {
     v.extend(tw_murlocs_mechs::scripts());
     v.extend(tw_quilboar_neutral::scripts());
     v.extend(tw_spells::scripts());
+    v.extend(tw_37_2::scripts());
     v
 }
 
