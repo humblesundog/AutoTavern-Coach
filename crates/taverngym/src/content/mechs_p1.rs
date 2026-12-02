@@ -60,9 +60,11 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
             },
         ),
         // Rescue Bot: Deathrattle: get 1 (2) Repair Jobs.
+        // Rescue Bot (Patch 37.2): Taunt. Battlecry and Deathrattle: Get 1 (2) Repair Jobs.
         (
             "BG36_854",
             Script {
+                battlecry: Some(|c, me, _| give_n(c, me.side, "BG36_624", me.g() as usize)),
                 deathrattle: Some(|c, me| give_n(c, me.side, "BG36_624", me.g() as usize)),
                 ..E
             },

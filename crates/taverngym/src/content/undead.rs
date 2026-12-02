@@ -188,5 +188,172 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                 ..E
             },
         ),
+        // ------------------------------------------------------------------ Patch 37.2 Undead
+        // Patrolling Gargoyle: Battlecry: Get 1 (2) Unholy Rituals.
+        (
+            "BG37_041",
+            Script {
+                battlecry: Some(|c, me, _| give_n(c, me.side, "BG37_900", me.g() as usize)),
+                ..E
+            },
+        ),
+        // Crypt Crawler: Mission: Once 18 friendly minions die, your Undead have +10 (+20) Attack
+        // this game, wherever they are. (18 left!)
+        (
+            "BG37_042",
+            Script {
+                on_event: Some(|c, me, e| {
+                    if matches!(e, Event::Died { side, .. } if *side == me.side)
+                        && c.advance_mission(me.side, me.eid, 1, 18)
+                    {
+                        undead_atk(c, me.side, 10 * me.g());
+                    }
+                }),
+                listens: ev::DIED,
+                shown: Some(|_, sh| vec![18, (18 - sh.counter()).max(0)]),
+                ..E
+            },
+        ),
+        // Graveyard Skulker: Activate (0): Destroy another friendly Undead to gain 2 (4) Gold.
+        (
+            "BG37_870",
+            Script {
+                activate: Some((0, TargetSpec::FriendlyRaceOther(Races::UNDEAD), |c, me, t| {
+                    c.destroy(t);
+                    c.resolve_deaths();
+                    c.gain_gold(me.side, 2 * me.g());
+                })),
+                ..E
+            },
+        ),
+        // Saronite Colossus: Whenever you would summon an excess minion, give your highest-Health
+        // minion +10/+10 (+20/+20).
+        (
+            "BG37_039",
+            Script {
+                on_event: Some(|c, me, e| {
+                    if matches!(e, Event::ExcessSummon { side, .. } if *side == me.side) {
+                        let keyed: Vec<(EntityId, i64)> = c.boards[me.side]
+                            .iter()
+                            .filter(|m| m.alive())
+                            .map(|m| (m.eid, m.hp as i64))
+                            .collect();
+                        if let Some(t) = c.pick_max(keyed) {
+                            c.buff(t, 10 * me.g(), 10 * me.g());
+                        }
+                    }
+                }),
+                listens: ev::EXCESS_SUMMON,
+                ..E
+            },
+        ),
+        // Ossifier: Whenever you cast a spell on this, summon 1 (2) 1/1 Skeletons. (3 times per turn.)
+        (
+            "BG37_110",
+            Script {
+                on_event: Some(|c, me, e| {
+                    if aimed_at_me(c, me, e) {
+                        let ok = c
+                            .minion_mut(me.eid)
+                            .is_some_and(|m| {
+                                if m.counter < 3 {
+                                    m.counter += 1;
+                                    true
+                                } else {
+                                    false
+                                }
+                            });
+                        if ok {
+                            c.summon_card(me.side, me.pos + 1, cid(SKELETON), me.g() as usize);
+                        }
+                    }
+                }),
+                listens: ev::SPELL_CAST,
+                flags: flag::TURN_USES,
+                ..E
+            },
+        ),
+        // Scaretaker: Activate (1): Cast Unholy Ritual on another Undead (twice).
+        (
+            "BG37_871",
+            Script {
+                activate: Some((1, TargetSpec::FriendlyRaceOther(Races::UNDEAD), |c, me, t| {
+                    for _ in 0..me.g() {
+                        c.cast_spell(me.side, cid("BG37_900"), 0, t, 0);
+                    }
+                })),
+                ..E
+            },
+        ),
+        // Thundering Abomination: Whenever you summon an Undead, gain +2/+2 (+4/+4) permanently.
+        // (+6/+6 / +12/+12 if it doesn't fit!)
+        (
+            "BG30_124",
+            Script {
+                on_event: Some(|c, me, e| match e {
+                    Event::Summoned { side, eid }
+                        if *side == me.side
+                            && *eid != me.eid
+                            && c.minion(*eid).is_some_and(|m| m.is(Races::UNDEAD)) =>
+                    {
+                        c.buff_perm(me.side, me.eid, 2 * me.g(), 2 * me.g());
+                    }
+                    Event::ExcessSummon { side, races, .. }
+                        if *side == me.side && races.intersects(Races::UNDEAD) =>
+                    {
+                        c.buff_perm(me.side, me.eid, 6 * me.g(), 6 * me.g());
+                    }
+                    _ => {}
+                }),
+                listens: ev::SUMMONED | ev::EXCESS_SUMMON,
+                ..E
+            },
+        ),
+        // Wintergrasp Ghoul: Deathrattle: Get 1 (2) Tomb Turnings.
+        (
+            "BG34_694",
+            Script {
+                deathrattle: Some(|c, me| give_n(c, me.side, "BG34_888", me.g() as usize)),
+                ..E
+            },
+        ),
+        // Shackled Shade: Whenever a friendly Deathrattle minion dies, your Undead have +2 (+4)
+        // Attack this game (wherever they are).
+        (
+            "BG37_876",
+            Script {
+                on_event: Some(|c, me, e| {
+                    if let Event::Died { side, eid, .. } = e
+                        && *side == me.side
+                        && c.cs[*side]
+                            .dead
+                            .iter()
+                            .rev()
+                            .find(|d| d.eid == *eid)
+                            .is_some_and(|d| d.had_deathrattle)
+                    {
+                        undead_atk(c, me.side, 2 * me.g());
+                    }
+                }),
+                listens: ev::DIED,
+                ..E
+            },
+        ),
+        // Catacomb Crasher: Whenever you would summon an excess minion, give your minions +2/+2
+        // (+4/+4) permanently.
+        (
+            "BG30_129",
+            Script {
+                on_event: Some(|c, me, e| {
+                    if matches!(e, Event::ExcessSummon { side, .. } if *side == me.side) {
+                        for eid in c.friendly(me.side) {
+                            c.buff_perm(me.side, eid, 2 * me.g(), 2 * me.g());
+                        }
+                    }
+                }),
+                listens: ev::EXCESS_SUMMON,
+                ..E
+            },
+        ),
     ]
 }

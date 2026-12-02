@@ -389,3 +389,56 @@ fn m3a_batch2_demons_aberrations_growing_ooze_and_nzoth_reawaken() {
     }
     assert_eq!(g.players[0].hand.len(), 1);
 }
+
+#[test]
+fn m3a_batch3_mechs_and_undead() {
+    // 1. Prototype Builder copies Bonus Keywords onto summoned Ancestral Automaton on space.
+    let mut g = game(37230);
+    set_board(&mut g, 0, &["BG37_018"]);
+    g.players[0].board[0].give(Kw::DIVINE_SHIELD);
+    g.players[0].board[0].give(Kw::RESILIENT);
+    {
+        let mut c = combat_ctx(&mut g);
+        c.run_board_hook(0, |s| s.start_of_combat, 1, "soc");
+        assert_eq!(c.boards[0].len(), 2);
+        let auto = &c.boards[0][1];
+        assert_eq!(auto.card, cid("BG_TTN_401"));
+        assert!(auto.has(Kw::DIVINE_SHIELD) && auto.has(Kw::RESILIENT));
+    }
+
+    // 2. ExcessSummon triggers Saronite Colossus, Thundering Abomination (+6/+6), and Catacomb Crasher (+2/+2 perm).
+    let mut g = game(37231);
+    set_board(
+        &mut g,
+        0,
+        &[
+            "BG37_039", // 4/6 Saronite Colossus
+            "BG30_124", // 2/6 Thundering Abomination
+            "BG30_129", // 4/10 Catacomb Crasher (highest HP!)
+            "BG37_400", "BG37_400", "BG37_400", "BG37_400",
+        ],
+    );
+    {
+        let mut c = combat_ctx(&mut g);
+        // Attempt to summon 2 Undead Skeletons onto a full 7-minion board -> 2 ExcessSummon events!
+        c.summon_card(0, 7, cid("BG_ICC_026t"), 2);
+        // Catacomb Crasher (highest HP = 10): +10/+10 * 2 (Colossus) + +2/+2 * 2 (Crasher) = +24/+24 -> 28/34.
+        assert_eq!((c.boards[0][2].atk, c.boards[0][2].hp), (28, 34));
+        // Thundering Abomination: +6/+6 * 2 (own excess) + +2/+2 * 2 (Crasher) = +16/+16 -> 18/22.
+        assert_eq!((c.boards[0][1].atk, c.boards[0][1].hp), (18, 22));
+    }
+    // Permanent buffs persisted to warband!
+    assert_eq!(stats(&g, 0)[1], (18, 22));
+    assert_eq!(stats(&g, 0)[2], (8, 14)); // Colossus was combat-only, Crasher (+4/+4) persisted!
+
+    // 3. Hammer Hero + Light Generator + Bot Launcher on ShieldLost.
+    let mut g = game(37232);
+    set_board(&mut g, 0, &["BG37_019", "BG37_178", "BGS_119"]);
+    set_board(&mut g, 1, &["BG37_400"]);
+    {
+        let mut c = combat_ctx(&mut g);
+        let a = c.boards[0][2].eid; // BGS_119 has Divine Shield
+        attack_now(&mut c, 0, a);
+    }
+    assert_eq!(g.players[0].stats.spell_atk, 1);
+}
