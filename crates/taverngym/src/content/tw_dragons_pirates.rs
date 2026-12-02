@@ -21,8 +21,8 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                 ..E
             },
         ),
-        // Timewarped Hooktail: whenever you cast a Tavern spell, give your minions +2/+2
-        // (golden: twice).
+        // Timewarped Hooktail (Patch 37.2): whenever you cast a Tavern spell, give your minions
+        // +3/+3 (golden: twice).
         (
             "BG34_Giant_015",
             Script {
@@ -34,7 +34,7 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                     {
                         for _ in 0..me.g() {
                             for t in c.friendly(me.side) {
-                                c.buff(t, 2, 2);
+                                c.buff(t, 3, 3);
                             }
                         }
                     }
@@ -185,16 +185,19 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                 ..E
             },
         ),
-        // Timewarped Collector: also damages adjacent minions. Rally: if you control 4 Golden
-        // minions, gain Divine Shield (same golden text). "4" = at least 4, itself included.
+        // Timewarped Collector (Patch 37.2): also damages adjacent minions. Rally: if you control
+        // another Golden minion, gain Divine Shield.
         (
             "BG34_Giant_680",
             Script {
                 innate: Kw::CLEAVE,
                 rally: Some(|c, me, _| {
-                    if c.friendly_where(me.side, |m| m.golden).len() >= 4 {
-                        c.give_kw(me.eid, Kw::DIVINE_SHIELD);
+                    if c.friendly_where(me.side, |m| m.golden && m.eid != me.eid)
+                        .is_empty()
+                    {
+                        return;
                     }
+                    c.give_kw(me.eid, Kw::DIVINE_SHIELD);
                 }),
                 ..E
             },
@@ -211,13 +214,16 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                 ..E
             },
         ),
-        // Timewarped Prismscale: Avenge (2): get 1 (2) Azerite Empowerment(s).
+        // Timewarped Prismscale (Patch 37.2): at the end of your turn, cast Azerite Empowerment
+        // twice (4 times).
         (
             "BG34_PreMadeChamp_022",
             Script {
-                avenge: Some((2, 2, |c, me| {
-                    give_n(c, me.side, AZERITE_EMPOWERMENT, me.g() as usize)
-                })),
+                end_of_turn: Some(|c, me| {
+                    for _ in 0..2 * me.g() {
+                        c.cast_spell(me.side, cid(AZERITE_EMPOWERMENT), 0, 0, 0);
+                    }
+                }),
                 ..E
             },
         ),

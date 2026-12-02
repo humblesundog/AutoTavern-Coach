@@ -69,7 +69,7 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
             Script {
                 on_event: Some(|c, me, e| {
                     if matches!(e, Event::DeathrattleTriggered { side, .. } if *side == me.side) {
-                        c.buff_perm(me.side, me.eid, 3 * me.g(), 2 * me.g());
+                        c.buff_perm(me.side, me.eid, 4 * me.g(), 3 * me.g());
                     }
                 }),
                 listens: ev::DEATHRATTLE,
@@ -303,7 +303,7 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                 ..E
             },
         ),
-        // Timewarped Hyena: whenever a friendly Beast dies, gain +2/+2 (+4/+4) permanently.
+        // Timewarped Hyena (Patch 37.2): whenever a friendly Beast dies, gain +2/+3 (+4/+6) permanently.
         (
             "BG34_Giant_581",
             Script {
@@ -312,7 +312,7 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                         && *side == me.side
                         && races.intersects(Races::BEAST)
                     {
-                        c.buff_perm(me.side, me.eid, 2 * me.g(), 2 * me.g());
+                        c.buff_perm(me.side, me.eid, 2 * me.g(), 3 * me.g());
                     }
                 }),
                 listens: ev::DIED,

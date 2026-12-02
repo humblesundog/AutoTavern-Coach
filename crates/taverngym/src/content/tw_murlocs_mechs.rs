@@ -182,12 +182,24 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                 ..E
             },
         ),
-        // Timewarped Sensei: at the end of your turn, give adjacent Mechs +3/+3 (+6/+6).
+        // Timewarped Sensei (Patch 37.2): at the end of your turn, cast Repair Job on adjacent
+        // Mechs (twice).
         (
             "BG34_Giant_209",
             Script {
                 end_of_turn: Some(|c, me| {
-                    buff_adjacent(c, me, |m| m.is(Races::MECH), 3 * me.g(), 3 * me.g());
+                    let targets: Vec<EntityId> = c
+                        .neighbors(me.eid)
+                        .into_iter()
+                        .filter(|t| c.minion(*t).is_some_and(|m| m.is(Races::MECH)))
+                        .collect();
+                    for _ in 0..me.g() {
+                        for &t in &targets {
+                            if c.minion(t).is_some() {
+                                c.cast_spell(me.side, cid("BG36_624"), 0, t, 0);
+                            }
+                        }
+                    }
                 }),
                 ..E
             },
@@ -209,9 +221,8 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                 ..E
             },
         ),
-        // Timewarped Painter: at the end of your turn, give adjacent minions +3/+2 (+6/+4).
-        // After you play a card from Tier 3 or below, improve this (counter = improvements;
-        // base x (1 + improvements)). Cards without a Tier (0) don't count.
+        // Timewarped Painter (Patch 37.2): at the end of your turn, give your minions +1/+1
+        // (+2/+2). After you play a card from Tier 3 or below, improve this.
         (
             "BG34_Giant_319",
             Script {
@@ -219,7 +230,9 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                     let k = me
                         .g()
                         .saturating_add(c.minion(me.eid).map_or(0, |m| m.counter));
-                    buff_adjacent(c, me, |_| true, k.saturating_mul(3), k.saturating_mul(2));
+                    for t in c.friendly(me.side) {
+                        c.buff(t, k, k);
+                    }
                 }),
                 on_event: Some(|c, me, e| {
                     if let Event::CardPlayed { side, card, eid } = e
@@ -231,11 +244,11 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                     }
                 }),
                 listens: ev::CARD_PLAYED,
-                // "At the end of your turn, give adjacent minions +3/+2. After you play a card
+                // "At the end of your turn, give your minions +1/+1. After you play a card
                 // from Tier 3 or below, improve this."
                 shown: Some(|_, sh| {
                     let k = sh.g().saturating_add(sh.counter());
-                    vec![k.saturating_mul(3), k.saturating_mul(2), 3]
+                    vec![k, k, 3]
                 }),
                 flags: flag::IMPROVES,
                 ..E

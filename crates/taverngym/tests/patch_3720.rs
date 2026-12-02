@@ -550,3 +550,70 @@ fn m3a_batch5_murlocs_pirates_quilboar_and_neutrals() {
     assert!(g.players[0].board.iter().all(|m| m.mission_done));
     assert_eq!(stats(&g, 0)[0], (2 + 14, 3 + 7));
 }
+
+#[test]
+fn m3a_batch6_new_heroes_mukla_and_modified_tw_cards() {
+    // 1. Vanessa the Ringleader: Discovers Tier (1 + minions_bought_turn).
+    let mut g = game(37260);
+    g.set_hero_power(0, 0, cid("BG37_HERO_300p"));
+    g.players[0].gold = 10;
+    g.players[0].stats.minions_bought_turn = 2; // -> Tier 3
+    g.apply(0, Action::HeroPower(0)).unwrap();
+    let Some(Pending::Discover { options, .. }) = g.players[0].pending.last() else {
+        panic!("expected Vanessa Discover")
+    };
+    assert!(options.iter().all(|o| db().get(o.card()).tier == 3));
+
+    // 2. Eternus: Turn 1 skips recruit & opens Major Timewarp with lock_gold = 45.
+    let mut g = game(37261);
+    g.turn = 0;
+    g.set_hero_power(0, 0, cid("BG37_HERO_301p"));
+    g.start_turn();
+    assert!(g.players[0].skipping);
+    assert_eq!(g.players[0].gold, 0);
+    let Some(Pending::Timewarp {
+        major, lock_gold, ..
+    }) = g.players[0].pending.last()
+    else {
+        panic!("expected Eternus Major Timewarp on Turn 1")
+    };
+    assert!(*major && *lock_gold == 45);
+    // Buy option 0 (if affordable) -> card enters hand held until 45 Gold spent!
+    g.apply(0, Action::Choose(0)).unwrap();
+    if let Some(h) = g.players[0].hand.first() {
+        assert!(h.held && h.held_gold == 45);
+    }
+
+    // 3. King Mukla gives Tavern Dish Bananas (BG28_897) at start of turn.
+    let mut g = game(37262);
+    g.set_hero_power(0, 0, cid("TB_BaconShop_HP_038"));
+    g.players[0].hand.clear();
+    g.players[1].hand.clear();
+    g.start_turn();
+    assert_eq!(
+        g.players[0]
+            .hand
+            .iter()
+            .filter(|h| h.item.card() == cid("BG28_897"))
+            .count(),
+        2
+    );
+    assert_eq!(
+        g.players[1]
+            .hand
+            .iter()
+            .filter(|h| h.item.card() == cid("BG28_897"))
+            .count(),
+        1
+    );
+
+    // 4. Modified BG34 Timewarp cards: Tipper Activate(1), Bloodbinder Activate(0), Collector 1 other Golden.
+    let mut g = game(37263);
+    set_board(&mut g, 0, &["BG34_Giant_604", "BG34_PreMadeChamp_076"]);
+    g.players[0].gold = 5;
+    let max_before = g.players[0].max_gold_bonus;
+    g.apply(0, Action::Activate(0)).unwrap(); // Tipper Activate(1): +1 max gold
+    assert_eq!(g.players[0].max_gold_bonus, max_before + 1);
+    g.apply(0, Action::Activate(1)).unwrap(); // Bloodbinder Activate(0): 5 Blood Gems
+    assert_eq!(g.players[0].hand.len(), 5);
+}

@@ -399,7 +399,7 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                     }
                 }),
                 listens: ev::DAMAGED,
-                shown: Some(|_, sh| vec![60, (60 - sh.counter()).max(0)]),
+                shown: Some(|_, sh| vec![60, 7, (60 - sh.counter()).max(0)]),
                 ..E
             },
         ),

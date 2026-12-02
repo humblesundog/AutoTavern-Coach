@@ -359,6 +359,50 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                 ..E
             }),
         ),
+        // ------------------------------------------------------------------ Patch 37.2 Heroes
+        // Vanessa the Ringleader: Discover a Tier 1 minion.
+        // (Improved by each minion you've bought this turn!)
+        (
+            "BG37_HERO_300p",
+            Script {
+                shown: Some(|c, sh| {
+                    let bought = c
+                        .player_ref(sh.side)
+                        .map_or(0, |p| p.stats.minions_bought_turn);
+                    vec![(1 + bought).clamp(1, 6)]
+                }),
+                ..active(TargetSpec::None, |c, me, _| {
+                    let bought = c
+                        .player_ref(me.side)
+                        .map_or(0, |p| p.stats.minions_bought_turn);
+                    let tier = (1 + bought).clamp(1, 6) as u8;
+                    c.discover_minion(me.side, me.card, 3, |d| d.tier == tier);
+                })
+            },
+        ),
+        // Eternus: Skip your first turn to visit the Major Timewarp instead.
+        // Lock cards you buy until you spend 45 Gold. (45 left!)
+        (
+            "BG37_HERO_301p",
+            passive(Script {
+                start_of_turn: Some(|c, me| {
+                    if c.g.turn == 1 {
+                        if let Some(p) = c.player(me.side) {
+                            p.gold = 0;
+                            p.skipping = true;
+                        }
+                        super::timewarp::open_locked(c, me.side, true, 45);
+                    }
+                }),
+                shown: Some(|c, sh| {
+                    let spent = c
+                        .player_ref(sh.side)
+                        .map_or(0, |p| p.stats.gold_spent_total);
+                    vec![45, (45 - spent).max(0)]
+                }),
+                ..E
+            }),
+        ),
     ]
 }
 

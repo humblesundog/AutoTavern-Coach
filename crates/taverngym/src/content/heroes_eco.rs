@@ -3,15 +3,6 @@
 use super::heroes::shown_left;
 use super::*;
 
-fn give_banana(c: &mut Ctx, side: Side) {
-    let card = if c.g.rng.chance(33, 100) {
-        "BG_TB_006"
-    } else {
-        "BG_EX1_014t"
-    };
-    c.give_card(side, cid(card));
-}
-
 fn passive(s: Script) -> Script {
     Script {
         flags: s.flags | flag::PASSIVE,
@@ -367,20 +358,17 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                 ..E
             }),
         ),
-        // King Mukla: at the start of your turn, get 2 Bananas and give everyone else one.
+        // King Mukla (Patch 37.2): at the start of each turn, get 2 Tavern Dish Bananas and give
+        // everyone else one.
         (
             "TB_BaconShop_HP_038",
             passive(Script {
                 start_of_turn: Some(|c, me| {
-                    // Official 26.6.2: each recipient's banana independently has a 33%
-                    // chance to be a Big Banana; both spells may target any minion.
-                    for _ in 0..2 {
-                        give_banana(c, me.side);
-                    }
+                    give_n(c, me.side, "BG28_897", 2);
                     let Some(p) = c.owner[me.side] else { return };
                     for q in 0..c.g.players.len() {
                         if q != p && c.g.players[q].alive {
-                            c.g.with_recruit(q, |other| give_banana(other, 0));
+                            c.g.with_recruit(q, |other| give_n(other, 0, "BG28_897", 1));
                         }
                     }
                 }),

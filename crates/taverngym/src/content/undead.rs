@@ -210,7 +210,7 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                     }
                 }),
                 listens: ev::DIED,
-                shown: Some(|_, sh| vec![18, (18 - sh.counter()).max(0)]),
+                shown: Some(|_, sh| vec![18, 10 * sh.g(), (18 - sh.counter()).max(0)]),
                 ..E
             },
         ),
