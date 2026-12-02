@@ -26,9 +26,10 @@ _FULL_ENTITY_RE = re.compile(
 _SHOW_ENTITY_RE = re.compile(
     r"^SHOW_ENTITY\s+-\s+Updating\s+Entity=(?:(?P<id1>\d+)|\[.*?id=(?P<id2>\d+).*?\])\s+CardID=(?P<card>\S*)"
 )
-_TAG_LINE_RE = re.compile(r"^tag=(?P<tag>[A-Z0-9_]+)\s+value=(?P<val>\S+)")
+_TAG_VALUE_RE = r"(?P<val>\S.*)"
+_TAG_LINE_RE = re.compile(r"^tag=(?P<tag>[A-Z0-9_]+)\s+value=" + _TAG_VALUE_RE)
 _TAG_CHANGE_RE = re.compile(
-    r"^TAG_CHANGE\s+Entity=(?P<entity>\[.*?\]|\S+)\s+tag=(?P<tag>[A-Z0-9_]+)\s+value=(?P<val>\S+)"
+    r"^TAG_CHANGE\s+Entity=(?P<entity>\[.*?\]|\S+)\s+tag=(?P<tag>[A-Z0-9_]+)\s+value=" + _TAG_VALUE_RE
 )
 _ENTITY_ID_IN_BRACKET_RE = re.compile(r"\bid=(\d+)\b")
 
@@ -45,8 +46,17 @@ KEYWORD_TAGS = (
     "BATTLECRY",
     "MAGNETIC",
     "CLEAVE",
+    "RESILIENT",
+    "MISSION",
 )
 
+TAG_ALIASES = {
+    "KEYWORD_RESILIENT": "RESILIENT",
+    "BACON_MISSION": "MISSION",
+    "4607": "MISSION",
+    "BACON_CHRONUM": "CHRONUM",
+    "BACON_TIMEWARP_ACTIVE": "BACON_IN_TIMEWARP",
+}
 
 RACE_ID_MAP = {
     "14": "MURLOC",
@@ -60,6 +70,7 @@ RACE_ID_MAP = {
     "43": "QUILBOAR",
     "92": "NAGA",
     "11": "UNDEAD",
+    "126": "ABERRATION",
 }
 
 
@@ -100,6 +111,8 @@ class MinionSnapshot:
     permanent_hp: int | None = None
     magnetic_attachments: list[str] = field(default_factory=list)
     temp_enchantments: list[str] = field(default_factory=list)
+    mission_progress: int | None = None
+    race: str | None = None
 
 
 @dataclass
@@ -131,6 +144,8 @@ class TurnSnapshot:
     hero_power_activations: int = 0
     next_opponent_id: int = 0
     opponents: list[OpponentSnapshot] = field(default_factory=list)
+    chronum: int = 0
+    in_timewarp: bool = False
 
 
 @dataclass
@@ -169,7 +184,7 @@ def _parse_entity_ref(raw: str, name_to_eid: dict[str, int]) -> int | None:
 class PowerLogParser:
     """Stateful streaming parser for Hearthstone Battlegrounds Power.log."""
 
-    def __init__(self, patch_version: str = "37.0.2", mmr_estimate: int = 0):
+    def __init__(self, patch_version: str = "37.2", mmr_estimate: int = 0):
         self.patch_version = patch_version
         self.mmr_estimate = mmr_estimate
         self.matches: list[ParsedMatch] = []
@@ -291,6 +306,9 @@ class PowerLogParser:
             return
 
     def _apply_tag(self, ent: dict, tag: str, val: str) -> None:
+        tag = TAG_ALIASES.get(tag, tag)
+        if tag != "BACON_AVAILABLE_RACES":
+            val = val.split(maxsplit=1)[0]
         prev_val = ent["tags"].get(tag)
         ent["tags"][tag] = val
         eid = ent["id"]
@@ -355,6 +373,8 @@ class PowerLogParser:
         atk = _to_int(tags.get("ATK", "0"))
         hp = max(0, _to_int(tags.get("HEALTH", "0")) - _to_int(tags.get("DAMAGE", "0")))
         perm_atk, perm_hp = self._permanent_stats.get(eid, (atk, hp))
+        race = tags.get("CARDRACE")
+        progress = tags.get("TAG_SCRIPT_DATA_NUM_1", "")
         return MinionSnapshot(
             entity_id=eid,
             card_id=ent["card_id"] or tags.get("CARD_ID", ""),
@@ -368,12 +388,15 @@ class PowerLogParser:
             permanent_hp=perm_hp,
             magnetic_attachments=list((magnetic_map or {}).get(eid, [])),
             temp_enchantments=list((temp_ench_map or {}).get(eid, [])),
+            mission_progress=int(progress) if "MISSION" in kws and progress.isdecimal() else None,
+            race=RACE_ID_MAP.get(race, race) if race else None,
         )
 
     def _build_snapshot(self) -> TurnSnapshot:
         local_pid = self._local_pid
         local_peid = self._pid_to_eid.get(local_pid)
         local_ptags = self._entities.get(local_peid, {}).get("tags", {}) if local_peid else {}
+        game_tags = self._entities.get(1, {}).get("tags", {})
 
         board: list[MinionSnapshot] = []
         hand: list[MinionSnapshot] = []
@@ -496,6 +519,11 @@ class PowerLogParser:
             hero_power_activations=hp_activations,
             next_opponent_id=self._combat_opponent_pid,
             opponents=opponents,
+            chronum=_to_int(local_ptags.get("CHRONUM", "0")),
+            in_timewarp=(
+                local_ptags.get("BACON_IN_TIMEWARP") == "1"
+                or game_tags.get("BACON_IN_TIMEWARP") == "1"
+            ),
         )
 
     def _capture_snapshot(self) -> None:
@@ -533,7 +561,7 @@ class PowerLogParser:
 
 def parse_power_log_file(
     path: str | Path,
-    patch_version: str = "37.0.2",
+    patch_version: str = "37.2",
     mmr_estimate: int = 0,
 ) -> list[ParsedMatch]:
     parser = PowerLogParser(patch_version=patch_version, mmr_estimate=mmr_estimate)

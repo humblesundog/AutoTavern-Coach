@@ -45,6 +45,41 @@ def _load_old_card_id_map(payload: dict[str, Any], old_catalog_index: str | Path
     return None
 
 
+_PROJECTION_INSERTIONS = {
+    "board_proj.weight": {(31, 32): (20,)},
+    "opp_minion_proj.weight": {(31, 32): (20,)},
+    "hand_proj.weight": {(40, 41): (29,)},
+    "shop_proj.weight": {(40, 41): (29,)},
+    "choice_proj.weight": {(40, 41): (29,)},
+    "card_enc.static_proj.weight": {(66, 67): (49,), (66, 68): (49, 61)},
+}
+
+
+def _remap_projection_weight(
+    key: str, src: torch.Tensor, dst_shape: tuple[int, ...],
+) -> torch.Tensor | None:
+    """Insert zero columns at the Patch 37.2 Resilient and optional Mission positions."""
+    if src.ndim != 2 or len(dst_shape) != 2 or src.shape[0] != dst_shape[0]:
+        return None
+    for projection, layouts in _PROJECTION_INSERTIONS.items():
+        if key == projection or key.endswith("." + projection):
+            break
+    else:
+        return None
+    insertions = layouts.get((src.shape[1], dst_shape[1]))
+    if insertions is None:
+        return None
+
+    dst = src.new_zeros(dst_shape)
+    src_start = dst_start = 0
+    for dst_col in insertions:
+        src_end = src_start + dst_col - dst_start
+        dst[:, dst_start:dst_col] = src[:, src_start:src_end]
+        src_start, dst_start = src_end, dst_col + 1
+    dst[:, dst_start:] = src[:, src_start:]
+    return dst
+
+
 def transfer_checkpoint_weights(
     src_ckpt: str | Path,
     out_ckpt: str | Path,
@@ -75,6 +110,7 @@ def transfer_checkpoint_weights(
     buffer_keys = {"card_enc.card_static", "card_enc.card_text"}
     transferred = 0
     skipped: list[str] = []
+    remapped: list[str] = []
     aligned_cards = 0
     new_cards = 0
     alignment_mode = "none"
@@ -113,8 +149,15 @@ def transfer_checkpoint_weights(
         if src_tensor is not None and src_tensor.shape == target_tensor.shape:
             new_state[key] = src_tensor.to(dtype=target_tensor.dtype)
             transferred += 1
-        else:
-            skipped.append(key)
+            continue
+        if src_tensor is not None:
+            remapped_tensor = _remap_projection_weight(key, src_tensor, tuple(target_tensor.shape))
+            if remapped_tensor is not None:
+                new_state[key] = remapped_tensor.to(dtype=target_tensor.dtype)
+                remapped.append(key)
+                transferred += 1
+                continue
+        skipped.append(key)
 
     new_model.load_state_dict(new_state, strict=True)
     saved_path = save_checkpoint(
@@ -139,6 +182,7 @@ def transfer_checkpoint_weights(
         "new_source_hash": live_contract["source_hash"],
         "transferred_tensors": transferred,
         "skipped_tensors": skipped,
+        "remapped_tensors": remapped,
         "alignment_mode": alignment_mode,
         "aligned_cards": aligned_cards,
         "new_cards": new_cards,

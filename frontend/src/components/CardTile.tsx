@@ -28,6 +28,10 @@ const KW_LABELS: Record<string, string> = {
   BATTLECRY: '战吼',
   MAGNETIC: '磁力',
   STEALTH: '潜行',
+  RESILIENT: '坚韧',
+  KEYWORD_RESILIENT: '坚韧',
+  MISSION: '使命',
+  BACON_MISSION: '使命',
 }
 
 export const CardTile: React.FC<CardTileProps> = ({
