@@ -317,8 +317,9 @@ fn nellies_real_discover_buffs_hooktusk_itself_without_creating_a_hand_card() {
     let mut g = fixture(370231);
     g.lobby_races = Races(g.lobby_races.0 | Races::PIRATE.0);
     trinket(&mut g, "BG30_MagicItem_801");
-    set_board(&mut g, 0, &["BG34_Giant_074t", "BG36_344"]);
-    let before = (g.players[0].board[1].atk, g.players[0].board[1].hp);
+    set_board(&mut g, 0, &["BG34_Giant_074t", "BG36_344", "BG33_830"]);
+    let hooktusk_before = (g.players[0].board[1].atk, g.players[0].board[1].hp);
+    let ally_before = (g.players[0].board[2].atk, g.players[0].board[2].hp);
     g.players[0].stats.golden_played = 2;
     g.with_recruit(0, |c| c.run_board_hook(0, |s| s.start_of_turn, 1, "turn"));
     assert!(matches!(
@@ -327,9 +328,14 @@ fn nellies_real_discover_buffs_hooktusk_itself_without_creating_a_hand_card() {
     ));
     g.apply(0, Action::Choose(0)).unwrap();
     assert!(g.players[0].hand.is_empty());
+    // Patch 37.2: Hooktusk buffs your OTHER Pirates +2/+2 x (1 + golden_played) = +6/+6.
     assert_eq!(
         (g.players[0].board[1].atk, g.players[0].board[1].hp),
-        (before.0 + 3, before.1 + 3)
+        hooktusk_before
+    );
+    assert_eq!(
+        (g.players[0].board[2].atk, g.players[0].board[2].hp),
+        (ally_before.0 + 6, ally_before.1 + 6)
     );
     assert_eq!(
         g.with_recruit(0, |c| c.turn_data(0, cid("BG30_MagicItem_801"))),

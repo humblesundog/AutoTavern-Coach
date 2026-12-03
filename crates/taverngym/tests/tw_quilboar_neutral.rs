@@ -60,21 +60,21 @@ fn nomi_buffs_the_tavern_this_game() {
     assert!(!before.is_empty());
     give(&mut g, 0, &elemental.id);
     play_last(&mut g, 0);
-    // Normal +4/+3, golden +8/+6.
+    // Patch 37.2: Normal +5/+5, golden +10/+10.
     let after: Vec<(i32, i32)> = g.players[0]
         .shop
         .iter()
         .filter_map(|s| s.item.as_minion().map(|m| (m.atk, m.hp)))
         .collect();
     for (b, a) in before.iter().zip(&after) {
-        assert_eq!((a.0 - b.0, a.1 - b.1), (12, 9));
+        assert_eq!((a.0 - b.0, a.1 - b.1), (15, 15));
     }
-    assert_eq!(g.players[0].stats.tavern_atk, 12);
-    assert_eq!(g.players[0].stats.tavern_hp, 9);
+    assert_eq!(g.players[0].stats.tavern_atk, 15);
+    assert_eq!(g.players[0].stats.tavern_hp, 15);
     // A non-Elemental does nothing.
     give(&mut g, 0, JAZZER);
     play_last(&mut g, 0);
-    assert_eq!(g.players[0].stats.tavern_atk, 12);
+    assert_eq!(g.players[0].stats.tavern_atk, 15);
 }
 
 #[test]
@@ -192,16 +192,17 @@ fn bonker_rally_plays_permanent_gems_on_the_others() {
 
 #[test]
 fn nalaa_buffs_one_minion_of_each_type_on_a_spell() {
+    // Patch 37.2: Nalaa (13/13, All) triggers at end of turn for +3/+3 improved by Tavern spells cast this turn.
     let mut g = game(6);
     set_board(&mut g, 0, &[NALAA, PIPER, BONKER]);
-    give(&mut g, 0, GEM);
-    cast_on(&mut g, 0, 0);
+    give(&mut g, 0, "BG28_810"); // Tavern Coin (Tavern spell)
+    play_last(&mut g, 0);
+    g.apply(0, Action::EndTurn).unwrap();
     let s = stats(&g, 0);
-    // Nalaa has no type: only the Blood Gem's +1/+1.
-    assert_eq!(s[0], (13, 13));
-    // Exactly one of the two Quilboar gets +4/+3.
-    let piper = s[1] == (6, 11);
-    let bonker = s[2] == (11, 17);
+    // Nalaa (All) + one Quilboar each get +4/+4.
+    assert_eq!(s[0], (17, 17));
+    let piper = s[1] == (6, 12);
+    let bonker = s[2] == (11, 18);
     assert!(piper != bonker, "{s:?}");
     assert!(piper || s[1] == (2, 8));
     assert!(bonker || s[2] == (7, 14));
@@ -250,7 +251,8 @@ fn lil_quilboar_gems_your_quilboar() {
     let m = c.minion(piper).unwrap();
     assert_eq!((m.atk, m.hp, m.gems), (5, 11, 3));
     let m = c.minion(nalaa).unwrap();
-    assert_eq!((m.atk, m.hp), (12, 12));
+    // Patch 37.2: Timewarped Nalaa is 13/13 All (counts as Quilboar, gets 3 Blood Gems).
+    assert_eq!((m.atk, m.hp), (16, 16));
     // Reborn comes back after the Deathrattle: no gems on it.
     assert_eq!(c.boards[0].len(), 3);
     assert_eq!((c.boards[0][0].atk, c.boards[0][0].hp), (5, 1));
@@ -308,16 +310,19 @@ fn henchman_copies_the_second_kill() {
 
 #[test]
 fn botani_and_tipper_at_end_of_turn() {
+    // Patch 37.2: Timewarped Tipper is "Activate (1): Increase your maximum Gold by 1."
     let mut g = game(10);
     set_board(&mut g, 0, &[BOTANI, TIPPER]);
-    // Turn 1: 3 unspent Gold.
-    end_turn_all(&mut g);
+    g.players[0].gold = 3;
+    g.apply(0, Action::Activate(1)).unwrap();
     assert_eq!(g.players[0].max_gold_bonus, 1);
+    assert_eq!(g.players[0].gold, 2);
+    end_turn_all(&mut g);
     let hand = hand_cards(&g, 0);
     assert_eq!(hand.len(), 1);
     let d = db().get(hand[0]);
     assert!(d.kind == CardKind::Minion && d.tier == 1, "{}", d.name);
-    // No unspent Gold: no extra maximum Gold; the golden Botani gives two minions.
+    // Golden Botani gives two minions.
     g.players[0].gold = 0;
     g.players[0].hand.clear();
     g.players[0].board[0] = minion(&mut g, 0, "BG34_Giant_594_G");
@@ -438,11 +443,13 @@ fn lucky_egg_hatches_in_two_turns() {
 
 #[test]
 fn bloodbinder_gives_gems_and_bandit_discards_one() {
+    // Patch 37.2: Both Bloodbinder and Bandit are Activate (0).
     let mut g = game(15);
     set_board(&mut g, 0, &[BLOODBINDER, BANDIT]);
-    end_turn_all(&mut g);
-    // Bloodbinder (left) gives 5 Blood Gems first; Bandit discards one of them and plays 4
-    // Blood Gems on each minion.
+    g.apply(0, Action::Activate(0)).unwrap(); // Bloodbinder gives 5 marked Blood Gems
+    assert_eq!(g.players[0].hand.len(), 5);
+    g.apply(0, Action::Activate(1)).unwrap(); // Bandit prompts to discard a card
+    g.apply(0, Action::Choose(0)).unwrap();
     let hand = &g.players[0].hand;
     assert_eq!(hand.len(), 4);
     for h in hand {
@@ -454,9 +461,9 @@ fn bloodbinder_gives_gems_and_bandit_discards_one() {
     cast_on(&mut g, 0, 0);
     assert_eq!(stats(&g, 0)[0], (17, 13));
 
-    // No spell in hand: the Bandit does nothing.
+    // Empty hand: Bandit cannot be activated.
     let mut g = game(15);
     set_board(&mut g, 0, &[BANDIT]);
-    end_turn_all(&mut g);
+    assert!(g.apply(0, Action::Activate(0)).is_err());
     assert_eq!(stats(&g, 0), vec![(7, 13)]);
 }

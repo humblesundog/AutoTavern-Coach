@@ -67,12 +67,12 @@ fn hooktail_buffs_all_minions_per_tavern_spell() {
     set_board(&mut g, 0, &[HOOKTAIL, DEVILSAUR]);
     give(&mut g, 0, STRIKE_OIL);
     play_last(&mut g, 0);
-    assert_eq!(stats(&g, 0), vec![(8, 14), (10, 10)]);
-    // Golden: twice.
+    assert_eq!(stats(&g, 0), vec![(9, 15), (11, 11)]);
+    // Golden: twice (+6/+6).
     set_board(&mut g, 0, &["BG34_Giant_015_G", DEVILSAUR]);
     give(&mut g, 0, STRIKE_OIL);
     play_last(&mut g, 0);
-    assert_eq!(stats(&g, 0), vec![(16, 28), (12, 12)]);
+    assert_eq!(stats(&g, 0), vec![(18, 30), (14, 14)]);
 }
 
 #[test]
@@ -262,10 +262,11 @@ fn peggy_buffs_pirates_when_a_card_is_added() {
     let mut g = game(8);
     set_board(&mut g, 0, &[PEGGY, BUSKER, DEVILSAUR]);
     give(&mut g, 0, STRIKE_OIL);
-    assert_eq!(stats(&g, 0), vec![(10, 6), (5, 3), (8, 8)]);
+    // Patch 37.2: Timewarped Busker is 6/4.
+    assert_eq!(stats(&g, 0), vec![(10, 6), (7, 5), (8, 8)]);
     set_board(&mut g, 0, &["BG34_Giant_327_G", BUSKER, DEVILSAUR]);
     give(&mut g, 0, STRIKE_OIL);
-    assert_eq!(stats(&g, 0), vec![(20, 12), (6, 4), (8, 8)]);
+    assert_eq!(stats(&g, 0), vec![(20, 12), (8, 6), (8, 8)]);
 }
 
 #[test]
@@ -298,13 +299,10 @@ fn sailor_adds_pirates_to_each_refresh() {
 
 #[test]
 fn collector_cleaves_and_shields_with_four_goldens() {
+    // Patch 37.2: "Rally: If you control another Golden minion, gain Divine Shield."
     let mut g = game(9);
     let golden_busker = "BG34_Giant_001_G";
-    set_board(
-        &mut g,
-        0,
-        &[COLLECTOR, golden_busker, golden_busker, golden_busker],
-    );
+    set_board(&mut g, 0, &[COLLECTOR, DEVILSAUR]);
     set_board(&mut g, 1, &[DEVILSAUR]);
     assert!(g.players[0].board[0].has(Kw::CLEAVE));
     let col = g.players[0].board[0].eid;
@@ -314,20 +312,11 @@ fn collector_cleaves_and_shields_with_four_goldens() {
         run_rally(&mut c, 0, col, foe);
         assert!(
             !c.minion(col).unwrap().has(Kw::DIVINE_SHIELD),
-            "only 3 Golden"
+            "no other Golden minion"
         );
     }
-    // A Golden Collector counts itself.
-    set_board(
-        &mut g,
-        0,
-        &[
-            "BG34_Giant_680_G",
-            golden_busker,
-            golden_busker,
-            golden_busker,
-        ],
-    );
+    // With another Golden minion, Collector gains Divine Shield on Rally.
+    set_board(&mut g, 0, &[COLLECTOR, golden_busker]);
     let col = g.players[0].board[0].eid;
     let mut c = combat_ctx(&mut g);
     run_rally(&mut c, 0, col, foe);
@@ -336,6 +325,8 @@ fn collector_cleaves_and_shields_with_four_goldens() {
 
 #[test]
 fn duskmaw_and_prismscale_avenge() {
+    // Patch 37.2: Duskmaw is still Avenge (1) Dragons +6/+4; Prismscale is now
+    // "At the end of your turn, cast Azerite Empowerment twice." (Golden: 4 times).
     let mut g = game(10);
     set_board(
         &mut g,
@@ -352,14 +343,16 @@ fn duskmaw_and_prismscale_avenge() {
         assert_eq!(st(&c, ids[0]), (12, 18));
         assert_eq!(st(&c, ids[1]), (14, 16));
         assert_eq!(st(&c, ids[2]), (8, 8));
-        assert_eq!(c.player_ref(0).unwrap().hand.len(), 0, "Avenge (2)");
         c.destroy(ids[3]);
         c.resolve_deaths();
         assert_eq!(st(&c, ids[0]), (18, 22));
     }
-    assert_eq!(hand_count(&g, 0, AZERITE), 1);
+    // End of turn: Prismscale casts Azerite Empowerment twice (+2/+2 twice each = +8/+8).
+    let before = stats(&g, 0)[0];
+    g.apply(0, Action::EndTurn).unwrap();
+    assert_eq!(stats(&g, 0)[0], (before.0 + 8, before.1 + 8));
 
-    // Golden: +12/+8 and 2 Azerite Empowerments.
+    // Golden Duskmaw + Golden Prismscale.
     let mut g = game(10);
     set_board(
         &mut g,
@@ -380,36 +373,38 @@ fn duskmaw_and_prismscale_avenge() {
         // Two deaths: Avenge (1) twice.
         assert_eq!(c.minion(ids[0]).map(|m| (m.atk, m.hp)), Some((36, 44)));
     }
-    assert_eq!(hand_count(&g, 0, AZERITE), 2);
+    let before = stats(&g, 0)[0];
+    g.apply(0, Action::EndTurn).unwrap();
+    assert_eq!(stats(&g, 0)[0], (before.0 + 16, before.1 + 16));
 }
 
 #[test]
 fn raider_buffs_pirates_after_a_tier_4_plus_card() {
     let mut g = game(11);
     set_board(&mut g, 0, &[RAIDER, DEVILSAUR]);
-    // Tier 3 minion, Tier 2 spell: nothing.
+    // Tier 3 minion (Busker 6/4 in Patch 37.2), Tier 2 spell: nothing.
     give(&mut g, 0, BUSKER);
     play_last(&mut g, 0);
     give(&mut g, 0, STRIKE_OIL);
     play_last(&mut g, 0);
-    assert_eq!(stats(&g, 0), vec![(14, 6), (8, 8), (4, 2)]);
+    assert_eq!(stats(&g, 0), vec![(14, 6), (8, 8), (6, 4)]);
     // Tier 5 minion (a Pirate: it is in play when the effect resolves).
     give(&mut g, 0, PLUNDERER);
     play_last(&mut g, 0);
-    assert_eq!(stats(&g, 0), vec![(17, 8), (8, 8), (7, 4), (18, 7)]);
+    assert_eq!(stats(&g, 0), vec![(17, 8), (8, 8), (9, 6), (18, 7)]);
     // Playing a Raider doesn't trigger itself, only the one already in play.
     give(&mut g, 0, "BG34_PreMadeChamp_065_G");
     play_last(&mut g, 0);
     assert_eq!(
         stats(&g, 0),
-        vec![(20, 10), (8, 8), (10, 6), (21, 9), (31, 14)]
+        vec![(20, 10), (8, 8), (12, 8), (21, 9), (31, 14)]
     );
     // Tier 6 spell (Azerite: +2/+2 twice to all); normal Raider once, golden twice.
     give(&mut g, 0, AZERITE);
     play_last(&mut g, 0);
     assert_eq!(
         stats(&g, 0),
-        vec![(33, 20), (12, 12), (23, 16), (34, 19), (44, 24)]
+        vec![(33, 20), (12, 12), (25, 18), (34, 19), (44, 24)]
     );
 }
 

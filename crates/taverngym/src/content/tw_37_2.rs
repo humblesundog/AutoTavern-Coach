@@ -527,7 +527,15 @@ fn holmes_guess(c: &mut Ctx, me: Me, _: EntityId) {
         return;
     };
     let right = match &correct {
-        Some(m) => c.full_copy(m),
+        Some(m) => {
+            let mut preview = m.clone();
+            preview.eid = c.g.alloc_eid();
+            preview.pool_copies = 0;
+            preview.pool_parts.clear();
+            preview.attacked = false;
+            preview.combat_only = false;
+            preview
+        }
         None => c.new_minion(me.side, cid("BG37_Giant_910t")),
     };
     let wrong = c.new_minion(me.side, decoy);

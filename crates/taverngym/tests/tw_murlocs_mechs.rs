@@ -136,12 +136,13 @@ fn murcules_buffs_the_leftmost_hand_minion_on_a_kill() {
 
 #[test]
 fn sensei_buffs_adjacent_mechs_at_end_of_turn() {
+    // Patch 37.2: Sensei casts Repair Job (+4/+8 & Resilient/Divine Shield) on adjacent Mechs.
     for (id, k) in [(SENSEI, 1), ("BG34_Giant_209_G", 2)] {
         let mut g = game(705);
         set_board(&mut g, 0, &[ANNOY, id, SCOURFIN, ANNOY]);
         g.apply(0, Action::EndTurn).unwrap();
         let s = stats(&g, 0);
-        assert_eq!(s[0], (6 + 3 * k, 6 + 3 * k));
+        assert_eq!(s[0], (6 + 4 * k, 6 + 8 * k));
         // Not a Mech; not adjacent.
         assert_eq!(s[2..], [(7, 7), (6, 6)]);
     }
@@ -232,9 +233,10 @@ fn painter_improves_on_low_tier_cards() {
         );
         g.apply(0, Action::EndTurn).unwrap();
         let s = stats(&g, 0);
-        assert_eq!(s[0], (6 + 6 * k, 6 + 4 * k));
-        assert_eq!(s[2], (7 + 6 * k, 7 + 4 * k));
-        assert_eq!(s[3], (6, 6));
+        // Patch 37.2: Painter gives ALL your minions +1/+1 (improved once => +2/+2, golden +4/+4).
+        assert_eq!(s[0], (6 + 2 * k, 6 + 2 * k));
+        assert_eq!(s[2], (7 + 2 * k, 7 + 2 * k));
+        assert_eq!(s[3], (6 + 2 * k, 6 + 2 * k));
     }
 }
 

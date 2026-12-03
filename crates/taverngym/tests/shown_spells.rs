@@ -30,6 +30,7 @@ fn game(seed: u64) -> Game {
         pl.effects.clear();
         pl.quests.clear();
         pl.counters.clear();
+        pl.skipping = false;
         pl.board.clear();
         pl.powers.clear();
         pl.set_hero_power(0, cid("TB_BaconShop_HP_035"));

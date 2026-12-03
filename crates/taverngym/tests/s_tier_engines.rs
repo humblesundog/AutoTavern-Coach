@@ -236,9 +236,9 @@ fn arcane_absorption_gives_half_the_stats_of_the_healthiest_tavern_minion() {
 
 #[test]
 fn devilish_distractor_spell_on_it_buffs_the_tavern_for_the_game() {
-    // "Whenever you cast a spell on this, give minions in the Tavern +1/+2 this game."
-    // Golden: "... +2/+4 this game."
-    for (distractor, a, h) in [("BG36_762", 1, 2), ("BG36_762_G", 2, 4)] {
+    // Patch 37.2: "Whenever you cast a spell on this, give minions in the Tavern +1/+1 this game."
+    // Golden: "... +2/+2 this game."
+    for (distractor, a, h) in [("BG36_762", 1, 1), ("BG36_762_G", 2, 2)] {
         let mut g = game(36_201);
         g.players[0].gold = 10;
         set_board(&mut g, 0, &[distractor, GUARD]);
@@ -584,13 +584,13 @@ fn balinda_makes_the_amalgam_cast_its_tea_set_for_every_cast() {
 
 #[test]
 fn balinda_doubles_the_spell_cast_on_the_distractor() {
-    // Two casts on the Devilish Distractor: the Tavern gets its +1/+2 twice.
+    // Patch 37.2: Devilish Distractor is 5/8 and gives Tavern +1/+1 (twice with Balinda).
     let mut g = game(36_422);
     set_board(&mut g, 0, &["BG36_762", "BG35_883"]);
     shop(&mut g, &[GUARD]);
     cast_at(&mut g, BANANA, 0);
-    assert_eq!(stats(&g, 0)[0], (4 + 4, 7 + 4));
-    assert_eq!(shop_stats(&g), vec![(3 + 2, 3 + 4)]);
+    assert_eq!(stats(&g, 0)[0], (5 + 4, 8 + 4));
+    assert_eq!(shop_stats(&g), vec![(3 + 2, 3 + 2)]);
 }
 
 // ---------------------------------------------------------------------------- 8-10. Mechs
@@ -641,18 +641,18 @@ fn spark_snapper_magnetizes_a_satellite_to_a_played_mech_and_improves() {
         play_last(&mut g, 0);
         let m = &g.players[0].board[1];
         assert_eq!((m.atk, m.hp, m.attached.len()), (3, 3, 0), "{snapper}");
-        // A Mech (2/1): the Satellite.
+        // A Mech (Rescue Bot 4/1 in Patch 37.2): the Satellite.
         give(&mut g, 0, RESCUE_BOT);
         play_last(&mut g, 0);
         let m = &g.players[0].board[2];
-        assert_eq!((m.atk, m.hp), (2 + 2 * k, 1 + 2 * k), "{snapper}");
+        assert_eq!((m.atk, m.hp), (4 + 2 * k, 1 + 2 * k), "{snapper}");
         assert_eq!(m.attached.len(), 1, "{snapper}");
         assert_eq!(db().get(m.attached[0]).name, "Satellite", "{snapper}");
         // Improved: the next Satellite is one printed amount larger.
         give(&mut g, 0, RESCUE_BOT);
         play_last(&mut g, 0);
         let m = &g.players[0].board[3];
-        assert_eq!((m.atk, m.hp), (2 + 4 * k, 1 + 4 * k), "{snapper}");
+        assert_eq!((m.atk, m.hp), (4 + 4 * k, 1 + 4 * k), "{snapper}");
         // The Snapper itself gets nothing.
         assert_eq!(stats(&g, 0)[0], own, "{snapper}");
     }
@@ -672,7 +672,7 @@ fn utility_drone_buffs_per_magnetization_at_the_end_of_the_turn() {
             g.apply(0, Action::Magnetize { hand, board }).unwrap();
         }
         let before = stats(&g, 0);
-        assert_eq!(before[1], (2 + 8, 1 + 8), "{drone}");
+        assert_eq!(before[1], (4 + 8, 1 + 8), "{drone}");
         g.apply(0, Action::EndTurn).unwrap(); // the others are still in their turn
         let after = stats(&g, 0);
         assert_eq!(after[0], (before[0].0 + a, before[0].1 + h), "{drone}");

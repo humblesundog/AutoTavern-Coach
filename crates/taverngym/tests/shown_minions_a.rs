@@ -127,7 +127,7 @@ fn leviathan_shows_its_improved_attack() {
         give(&mut g, "BG26_800"); // Manasaber, a Beast
         play_last(&mut g);
     }
-    let want = "Whenever you summon a Beast, give it +9 Attack and improve this permanently.";
+    let want = "Whenever you summon a Beast, give it +6 Attack and improve this permanently.";
     assert_eq!(board_text(&mut g, 0), txt(want));
     // The debug view carries it, in both languages.
     let v = taverngym::debug::view(&g, 0);
@@ -136,17 +136,17 @@ fn leviathan_shows_its_improved_attack() {
         v["me"]["board"][0]["text_zh"]
             .as_str()
             .unwrap()
-            .contains("+9")
+            .contains("+6")
     );
     assert_eq!(v["me"]["board"][1]["live_text"], serde_json::Value::Null);
 
-    // Golden: +6, then +12 after one summon.
+    // Golden: +4, then +8 after one summon (Patch 37.2).
     set_board(&mut g, &["BG35_602_G"]);
     give(&mut g, "BG26_800");
     play_last(&mut g);
     assert_eq!(
         board_text(&mut g, 0),
-        txt("Whenever you summon a Beast, give it +12 Attack and improve this permanently.")
+        txt("Whenever you summon a Beast, give it +8 Attack and improve this permanently.")
     );
 }
 
@@ -452,7 +452,7 @@ fn counters_on_the_minion_and_on_the_player_scale_the_amounts() {
     );
     assert_eq!(
         board_text(&mut g, 2),
-        txt("Whenever you discard a card, give your Deity +4/+2 and improve this.")
+        txt("Whenever you discard a card, give your Deity +2/+2 and improve this.")
     );
     assert_eq!(
         board_text(&mut g, 3),

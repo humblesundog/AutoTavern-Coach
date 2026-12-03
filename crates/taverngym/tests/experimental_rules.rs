@@ -399,7 +399,11 @@ fn minor_visit_includes_second_power_and_offers_have_fixed_shape() {
             assert_eq!(
                 offer
                     .iter()
-                    .filter(|x| db().get(x.0.card()).id.starts_with("BG34_HeroPowerSpell_"))
+                    .filter(|x| {
+                        let id = &db().get(x.0.card()).id;
+                        id.starts_with("BG34_HeroPowerSpell_")
+                            || id.starts_with("BG37_HeroPowerSpell_")
+                    })
                     .count(),
                 usize::from(!major)
             );
@@ -572,7 +576,7 @@ fn cast_on_buy_investment_avoids_hand_and_pays_next_actual_visit() {
 #[test]
 fn purchased_turn_start_minion_does_not_replay_turn_start() {
     let mut g = experiment(PATCH);
-    let item = Item::Minion(minion(&mut g, 0, "BG34_PreMadeChamp_076"));
+    let item = Item::Minion(minion(&mut g, 0, "BG34_Giant_602"));
     g.players[0].pending.push(Pending::Timewarp {
         options: vec![(item, 1)],
         chronum: 2,
@@ -583,7 +587,7 @@ fn purchased_turn_start_minion_does_not_replay_turn_start() {
     play_last(&mut g, 0);
     assert!(g.players[0].hand.is_empty());
     g.start_turn();
-    assert_eq!(g.players[0].hand.len(), 5);
+    assert_eq!(g.players[0].hand.len(), 1);
 }
 
 #[test]
