@@ -106,8 +106,28 @@ def scene_state(g, seen=OPP) -> str:
     return json.dumps(st)
 
 
+_LEGACY_37_0_2_CARD_TABLE = 0x9656B149B0AD6DA7
+_LEGACY_37_0_2_POOL_LEN = 3983
+
+
+def _compat_legacy_state(s: str) -> str:
+    """Adapt frozen 37.0.2 TavernBench snapshots to append-only Patch 37.2 card tables."""
+    if str(_LEGACY_37_0_2_CARD_TABLE) not in s:
+        return s
+    st = json.loads(s)
+    pool = st.get("pool", {})
+    counts = pool.get("counts")
+    if st.get("card_table") == _LEGACY_37_0_2_CARD_TABLE and isinstance(counts, list) and len(counts) == _LEGACY_37_0_2_POOL_LEN:
+        target_len = _core.N_CARDS - 1
+        if target_len > len(counts):
+            counts.extend([0] * (target_len - len(counts)))
+        st["card_table"] = 0
+        return json.dumps(st)
+    return s
+
+
 def from_state(s: str):
-    return _core.Game.from_json(s)
+    return _core.Game.from_json(_compat_legacy_state(s))
 
 
 def add(g, p, zone, card, **kw):

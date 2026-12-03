@@ -89,14 +89,16 @@ def test_action_cap_forces_end_turn():
     for p in range(g.num_players):
         g.step(p, choose)  # hero selection
     # Resolve any choice a hero opened (Discover...), then the turn is a plain recruit phase.
+    used = 0
     for _ in range(20):
         mask = np.frombuffer(g.legal_mask(0), dtype=np.uint8)
         if not mask[choose : choose + 16].any():
             break
         g.step(0, choose + int(np.argmax(mask[choose : choose + 16])))
+        used += 1
     mask = np.frombuffer(g.legal_mask(0), dtype=np.uint8)
     assert mask[2]  # Freeze is legal
-    for _ in range(4 - 0):
+    for _ in range(4 - used):
         g.step(0, 2)
     mask = np.frombuffer(g.legal_mask(0), dtype=np.uint8)
     assert mask.sum() == 1 and mask[0] == 1  # only End Turn

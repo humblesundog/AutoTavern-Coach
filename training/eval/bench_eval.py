@@ -115,6 +115,28 @@ def _score_prediction(label: dict[str, Any], pred: dict[str, Any] | None) -> tup
     return 0, 0.0
 
 
+_LEGACY_37_0_2_CARD_TABLE = 0x9656B149B0AD6DA7
+_LEGACY_37_0_2_POOL_LEN = 3983
+
+
+def _load_bench_game(state_json: str | dict[str, Any]) -> taverngym.Game:
+    raw = state_json if isinstance(state_json, str) else json.dumps(state_json)
+    if str(_LEGACY_37_0_2_CARD_TABLE) in raw:
+        st = json.loads(raw)
+        counts = st.get("pool", {}).get("counts")
+        if (
+            st.get("card_table") == _LEGACY_37_0_2_CARD_TABLE
+            and isinstance(counts, list)
+            and len(counts) == _LEGACY_37_0_2_POOL_LEN
+        ):
+            target_len = taverngym.N_CARDS - 1
+            if target_len > len(counts):
+                counts.extend([0] * (target_len - len(counts)))
+            st["card_table"] = 0
+            raw = json.dumps(st)
+    return taverngym.Game.from_json(raw)
+
+
 def _solve_bench_task(
     advisor: CoachAdvisor,
     prompt_item: dict[str, Any],
@@ -124,7 +146,7 @@ def _solve_bench_task(
     state_json = state_rec.get("state")
     if not state_json:
         return None
-    g = taverngym.Game.from_json(state_json if isinstance(state_json, str) else json.dumps(state_json))
+    g = _load_bench_game(state_json)
     category = prompt_item.get("category", "")
     scenario = prompt_item.get("scenario", "")
 
