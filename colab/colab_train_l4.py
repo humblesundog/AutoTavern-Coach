@@ -91,6 +91,9 @@ def main() -> None:
         ensure_taverngym_wheel(wheel_dir)
     ensure_runtime_deps()
 
+    # Reduce CUDA caching allocator fragmentation during long BF16 PPO updates on 24GB L4.
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+
     run(
         [
             sys.executable,

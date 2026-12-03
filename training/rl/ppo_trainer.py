@@ -69,7 +69,7 @@ class PPOTrainer:
         ).to(self.device)
 
         if cfg.ppo.torch_compile and hasattr(torch, "compile") and self.device.type == "cuda":
-            self.model_exec = torch.compile(self.model)
+            self.model_exec = torch.compile(self.model, dynamic=True)
         else:
             self.model_exec = self.model
 
@@ -249,8 +249,11 @@ class PPOTrainer:
         pg_losses, vf_losses, pl_losses, entropies, approx_kls, anchor_kls = [], [], [], [], [], []
         self.optimizer.zero_grad(set_to_none=True)
         micro_step = 0
+        target_kl = self.cfg.ppo.target_kl
+        kl_stop = False
 
         for _ in range(self.cfg.ppo.ppo_epochs):
+            epoch_kls: list[float] = []
             perm = torch.randperm(n)
             for start in range(0, n, mb):
                 idx = perm[start : start + mb]
@@ -305,7 +308,8 @@ class PPOTrainer:
 
                 (loss / accum).backward()
                 micro_step += 1
-                if micro_step % accum == 0 or (start + mb >= n):
+                stepped = micro_step % accum == 0 or (start + mb >= n)
+                if stepped:
                     torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.cfg.ppo.max_grad_norm)
                     self.optimizer.step()
                     self.optimizer.zero_grad(set_to_none=True)
@@ -317,7 +321,15 @@ class PPOTrainer:
                 pl_losses.append(float(pl_loss.item()))
                 entropies.append(float(ent_mean.item()))
                 approx_kls.append(float(approx_kl))
+                epoch_kls.append(float(approx_kl))
                 anchor_kls.append(akl_val)
+
+                if target_kl > 0 and stepped and len(epoch_kls) >= accum and float(np.mean(epoch_kls)) > 1.5 * target_kl:
+                    kl_stop = True
+                    break
+
+            if kl_stop or (target_kl > 0 and epoch_kls and float(np.mean(epoch_kls)) > target_kl):
+                break
 
         return {
             "pg_loss": round(float(np.mean(pg_losses)), 5),

@@ -398,3 +398,20 @@ def test_cross_patch_weight_transfer(tmp_path: Path) -> None:
     new_emb = loaded.state_dict()["card_enc.id_emb.weight"]
     assert torch.allclose(new_emb[1], orig_emb[1])
     assert torch.allclose(new_emb[2], orig_emb[2])
+
+
+def test_colab_l4_preset_vram_and_kl_guard(tmp_path: Path) -> None:
+    l4 = get_preset("colab_l4_18m")
+    assert l4.text_encoder == "hash"
+    assert l4.ppo.minibatch_size <= 1024
+    assert l4.ppo.target_kl > 0
+
+    cfg = get_preset("smoke")
+    cfg.device = "cpu"
+    cfg.ppo.run_dir = str(tmp_path / "kl_guard")
+    cfg.ppo.ppo_epochs = 4
+    cfg.ppo.target_kl = 1e-9  # Force immediate KL early stop after first accum window
+    trainer = PPOTrainer(cfg, card_cache_path=tmp_path / "cards.pt")
+    res = trainer.train(max_iterations=1, resume=None)
+    assert res["iterations_completed"] == 1
+    assert res["total_steps"] > 0
