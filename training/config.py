@@ -185,7 +185,7 @@ PRESETS: dict[PresetName, TrainConfig] = {
             run_dir="runs/colab_l4_18m",
         ),
         device="cuda",
-        text_encoder="BAAI/bge-small-en-v1.5",
+        text_encoder="hash",
         notes="Primary training preset: full 18M model on Google AI Pro Colab L4 (24GB VRAM, 12 CPU cores, 52GB RAM).",
     ),
     "cloud_a100_18m": TrainConfig(
