@@ -39,11 +39,17 @@ def main() -> None:
         cfg.ppo.kl_anchor_coef = args.kl_coef
 
     def _log(rec: dict) -> None:
+        ev_str = (
+            f" eval_place={rec['eval_avg_place']}({rec['eval_top4_rate']})"
+            if "eval_avg_place" in rec
+            else ""
+        )
         print(
             f"[iter {rec['iteration']:04d}] steps={rec['total_steps']:,} "
             f"sps={rec['steps_per_sec']} pg={rec['pg_loss']:.4f} vf={rec['vf_loss']:.4f} "
-            f"pl={rec['placement_loss']:.4f} ent={rec['entropy']:.3f} "
-            f"avg_place={rec['train_avg_place']} opp={rec['opponent_id']}",
+            f"pl={rec['placement_loss']:.4f} ent={rec['entropy']:.3f} kl={rec['approx_kl']:.4f} "
+            f"loop={rec.get('loop_frac', 0.0):.3f} avg_place={rec['train_avg_place']}{ev_str} "
+            f"opp={rec['opponent_id']}",
             flush=True,
         )
 

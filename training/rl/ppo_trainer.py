@@ -18,6 +18,7 @@ from taverngym import BatchEnv
 from training.config import TrainConfig
 from training.data.card_features import prepare_card_table
 from training.data.obs_parser import ObsLayout
+from training.eval.arena import evaluate_vs_bots
 from training.models.checkpoint import load_checkpoint, save_checkpoint
 from training.models.entity_transformer import EntityTransformer
 from training.rl.league import OpponentLibraryAdapter, PFSPPool
@@ -88,13 +89,16 @@ class PPOTrainer:
             for p in self.anchor_model.parameters():
                 p.requires_grad_(False)
 
-        # Build BatchEnv: Option A controls all 8 seats for PFSP league self-play
+        # Build BatchEnv: controlled seats play learner + PFSP pool; remaining seats run Rust bots.
         controlled = tuple(range(cfg.ppo.controlled_seats))
         self.env = BatchEnv(
             n_games=cfg.ppo.n_games,
             seed=cfg.ppo.seed,
             controlled=controlled,
-            config={"turn_action_caps": list(cfg.ppo.turn_action_caps)},
+            config={
+                "turn_action_caps": list(cfg.ppo.turn_action_caps),
+                "freeze_presses_per_turn": cfg.ppo.freeze_presses_per_turn,
+            },
             threads=cfg.ppo.threads,
         )
 
@@ -124,7 +128,11 @@ class PPOTrainer:
         self.iteration = 0
         self.total_steps = 0
         self.best_avg_place = 9.0
+        self.best_eval_place = 9.0
         self._stop_requested = False
+        self._slot_freezes = np.zeros(self.env.n_slots, dtype=np.int32)
+        self._slot_moves = np.zeros(self.env.n_slots, dtype=np.int32)
+        self._slot_prev_move: list[tuple[int, int] | None] = [None] * self.env.n_slots
 
     def request_stop(self) -> None:
         self._stop_requested = True
@@ -142,7 +150,9 @@ class PPOTrainer:
             self.optimizer.load_state_dict(payload["optimizer_state"])
         self.iteration = int(payload.get("iteration", 0))
         self.total_steps = int(payload.get("total_steps", 0))
-        self.best_avg_place = float(payload.get("metrics", {}).get("best_avg_place", 9.0))
+        metrics = payload.get("metrics") or {}
+        self.best_avg_place = float(metrics.get("best_avg_place", 9.0))
+        self.best_eval_place = float(metrics.get("best_eval_place", metrics.get("bc_avg_place") or 9.0))
         # Seed league pool with resumed weights so self-play immediately faces strong opponents
         self.league.add_snapshot(self.model, self.iteration)
         return True
@@ -159,12 +169,17 @@ class PPOTrainer:
         self.buffer.reset_batch()
         opp_model, opp_id = self.league.sample_opponent(self.model, self.device)
         opp_placements: list[int] = []
+        n_learner_acts = 0
+        n_freeze_move = 0
+        n_loop_penalized = 0
+        loop_pen = float(self.cfg.ppo.loop_penalty)
         t0 = time.perf_counter()
 
         obs = self.env.observe()
         for _ in range(self.cfg.ppo.rollout_steps):
             ready = obs["ready"]
             actions = np.zeros(self.env.n_slots, dtype=np.int64)
+            loop_penalties = np.zeros(self.env.n_slots, dtype=np.float32)
 
             # 1) Learner slots
             l_idx = np.flatnonzero(ready & self.learner_slot_mask)
@@ -176,6 +191,32 @@ class PPOTrainer:
                     act_t, lp_t, val_t, _ = self.model_exec.act(f_t, c_t, m_t, deterministic=False)
                 act_np = act_t.cpu().numpy()
                 actions[l_idx] = act_np
+                for idx_i, s_raw in enumerate(l_idx):
+                    s_int = int(s_raw)
+                    a = int(act_np[idx_i])
+                    n_learner_acts += 1
+                    if a == self.layout.a_end:
+                        self._slot_freezes[s_int] = 0
+                        self._slot_moves[s_int] = 0
+                        self._slot_prev_move[s_int] = None
+                    elif a == self.layout.a_freeze:
+                        n_freeze_move += 1
+                        if loop_pen > 0 and self._slot_freezes[s_int] >= 1:
+                            loop_penalties[s_int] = -loop_pen
+                            n_loop_penalized += 1
+                        self._slot_freezes[s_int] += 1
+                        self._slot_prev_move[s_int] = None
+                    elif self.layout.a_move <= a < self.layout.n_actions:
+                        n_freeze_move += 1
+                        f_pos, t_pos = divmod(a - self.layout.a_move, self.layout.n_board)
+                        is_ping_pong = self._slot_prev_move[s_int] == (t_pos, f_pos)
+                        if loop_pen > 0 and (self._slot_moves[s_int] >= 2 or is_ping_pong):
+                            loop_penalties[s_int] = -loop_pen
+                            n_loop_penalized += 1
+                        self._slot_moves[s_int] += 1
+                        self._slot_prev_move[s_int] = (f_pos, t_pos)
+                    else:
+                        self._slot_prev_move[s_int] = None
                 self.buffer.add_step(
                     l_idx,
                     obs["features"][l_idx],
@@ -197,7 +238,14 @@ class PPOTrainer:
                 actions[o_idx] = o_act.cpu().numpy()
 
             rewards, dones, info = self.env.step(actions)
-            self.buffer.apply_outcomes(self.learner_slot_mask, rewards, dones, info["placement"])
+            adj_rewards = rewards.astype(np.float32, copy=True)
+            adj_rewards[self.learner_slot_mask] += loop_penalties[self.learner_slot_mask]
+            self.buffer.apply_outcomes(self.learner_slot_mask, adj_rewards, dones, info["placement"])
+            for s_done in np.flatnonzero(dones):
+                sd = int(s_done)
+                self._slot_freezes[sd] = 0
+                self._slot_moves[sd] = 0
+                self._slot_prev_move[sd] = None
 
             # Track opponent placements for PFSP winrate update
             o_done = np.flatnonzero(dones & self.opp_slot_mask)
@@ -236,6 +284,8 @@ class PPOTrainer:
             "train_avg_place": round(l_avg, 3) if l_places else None,
             "train_first_rate": round(float(np.mean([p == 1 for p in l_places])), 4) if l_places else None,
             "train_top4_rate": round(float(np.mean([p <= 4 for p in l_places])), 4) if l_places else None,
+            "freeze_move_frac": round(n_freeze_move / max(1, n_learner_acts), 4),
+            "loop_frac": round(n_loop_penalized / max(1, n_learner_acts), 4),
             "opponent_id": opp_id,
         }
         return batch, stats
@@ -377,6 +427,35 @@ class PPOTrainer:
                 **roll_stats,
                 **upd_stats,
             }
+
+            if (
+                self.cfg.ppo.eval_interval > 0
+                and self.cfg.ppo.eval_games > 0
+                and self.iteration % self.cfg.ppo.eval_interval == 0
+            ):
+                ev = evaluate_vs_bots(
+                    self.model,
+                    n_games=self.cfg.ppo.eval_games,
+                    seed=900_000 + self.iteration,
+                    threads=self.cfg.ppo.threads,
+                    deterministic=True,
+                )
+                record["eval_avg_place"] = ev["avg_place"]
+                record["eval_top4_rate"] = ev["top4_rate"]
+                record["eval_first_rate"] = ev["first_rate"]
+                if ev["avg_place"] < self.best_eval_place:
+                    self.best_eval_place = float(ev["avg_place"])
+                    record["best_eval_place"] = round(self.best_eval_place, 3)
+                    save_checkpoint(
+                        self.ckpt_dir / "best.pt",
+                        self.model,
+                        optimizer=None,
+                        iteration=self.iteration,
+                        total_steps=self.total_steps,
+                        train_cfg=self.cfg,
+                        metrics=record,
+                    )
+            record.setdefault("best_eval_place", round(self.best_eval_place, 3))
 
             if self.iteration % self.cfg.ppo.save_interval == 0 or self.iteration == target_iters:
                 save_checkpoint(

@@ -22,12 +22,14 @@ class ModelConfig:
 
 @dataclass
 class PPOConfig:
-    # Environment rollout settings (Option A: 8-seat PFSP self-simulation primary)
+    # Environment rollout settings (Mixed 6-RL + 2-Bot PFSP league)
     n_games: int = 32
     threads: int = 6
-    controlled_seats: int = 8
+    controlled_seats: int = 6
     rollout_steps: int = 256
     turn_action_caps: tuple[int, ...] = (15, 20, 25, 30, 40, 50, 60, 75, 90)
+    freeze_presses_per_turn: int = 2
+    loop_penalty: float = 0.01
     gamma: float = 0.995
     gae_lambda: float = 0.95
 
@@ -42,17 +44,17 @@ class PPOConfig:
     clip_coef: float = 0.2
     vf_coef: float = 0.5
     placement_coef: float = 0.2
-    ent_coef: float = 0.015
+    ent_coef: float = 0.002
     kl_anchor_coef: float = 0.0
     target_kl: float = 0.0  # Early-stop PPO update epochs if > 0 and approx KL exceeds limit
     use_bf16: bool = True
     store_obs_fp16: bool = True
     torch_compile: bool = False
 
-    # Option A: PFSP self-play league
+    # Option A: PFSP self-play league anchored by native Rust scripted bots
     league_enabled: bool = True
-    learner_seats: int = 4
-    bot_seat_prob: float = 0.10
+    learner_seats: int = 3
+    bot_seat_prob: float = 0.25
     pfsp_power: float = 2.0
     snapshot_interval: int = 10
     max_pool_size: int = 16
@@ -105,8 +107,8 @@ PRESETS: dict[PresetName, TrainConfig] = {
         ppo=PPOConfig(
             n_games=4,
             threads=2,
-            controlled_seats=8,
-            learner_seats=4,
+            controlled_seats=6,
+            learner_seats=3,
             rollout_steps=24,
             ppo_epochs=2,
             minibatch_size=64,
@@ -115,7 +117,7 @@ PRESETS: dict[PresetName, TrainConfig] = {
             store_obs_fp16=True,
             total_iterations=3,
             eval_interval=2,
-            eval_games=4,
+            eval_games=2,
             save_interval=2,
             snapshot_interval=2,
             run_dir="runs/smoke",
@@ -137,8 +139,8 @@ PRESETS: dict[PresetName, TrainConfig] = {
         ppo=PPOConfig(
             n_games=32,
             threads=6,
-            controlled_seats=8,
-            learner_seats=4,
+            controlled_seats=6,
+            learner_seats=3,
             rollout_steps=256,
             lr=1.5e-4,
             min_lr=1.5e-5,
@@ -150,7 +152,7 @@ PRESETS: dict[PresetName, TrainConfig] = {
             store_obs_fp16=True,
             total_iterations=1000,
             eval_interval=20,
-            eval_games=64,
+            eval_games=16,
             save_interval=10,
             snapshot_interval=10,
             run_dir="runs/rtx4060_18m",
@@ -172,8 +174,8 @@ PRESETS: dict[PresetName, TrainConfig] = {
         ppo=PPOConfig(
             n_games=96,
             threads=10,
-            controlled_seats=8,
-            learner_seats=4,
+            controlled_seats=6,
+            learner_seats=3,
             rollout_steps=512,
             lr=1.5e-4,
             min_lr=1.5e-5,
@@ -186,7 +188,7 @@ PRESETS: dict[PresetName, TrainConfig] = {
             torch_compile=True,
             total_iterations=500,
             eval_interval=25,
-            eval_games=128,
+            eval_games=32,
             save_interval=10,
             snapshot_interval=10,
             run_dir="runs/colab_l4_18m",
@@ -208,8 +210,8 @@ PRESETS: dict[PresetName, TrainConfig] = {
         ppo=PPOConfig(
             n_games=256,
             threads=24,
-            controlled_seats=8,
-            learner_seats=4,
+            controlled_seats=6,
+            learner_seats=3,
             rollout_steps=512,
             ppo_epochs=4,
             minibatch_size=4096,

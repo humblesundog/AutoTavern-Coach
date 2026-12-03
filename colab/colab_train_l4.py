@@ -78,6 +78,7 @@ def main() -> None:
     ap.add_argument("--preset", default="colab_l4_18m")
     ap.add_argument("--iterations", type=int, default=500)
     ap.add_argument("--run-name", default="v1_18m_pfsp")
+    ap.add_argument("--bc-warmstart-games", type=int, default=300)
     ap.add_argument("--skip-wheel", action="store_true")
     args = ap.parse_args()
 
@@ -86,6 +87,7 @@ def main() -> None:
     wheel_dir = drive / "wheels"
     card_cache = drive / "data" / "card_features.pt"
     onnx_out = run_dir / "coach_18m.onnx"
+    latest_ckpt = run_dir / "checkpoints" / "latest.pt"
 
     if not args.skip_wheel:
         ensure_taverngym_wheel(wheel_dir)
@@ -107,6 +109,26 @@ def main() -> None:
             "128",
         ]
     )
+    if args.bc_warmstart_games > 0 and not latest_ckpt.is_file():
+        run(
+            [
+                sys.executable,
+                "-m",
+                "training.scripts.bc_warmstart",
+                "--preset",
+                args.preset,
+                "--out",
+                str(latest_ckpt),
+                "--card-cache",
+                str(card_cache),
+                "--games",
+                str(args.bc_warmstart_games),
+                "--epochs",
+                "3",
+                "--eval-games",
+                "16",
+            ]
+        )
     run(
         [
             sys.executable,

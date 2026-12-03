@@ -415,3 +415,34 @@ def test_colab_l4_preset_vram_and_kl_guard(tmp_path: Path) -> None:
     res = trainer.train(max_iterations=1, resume=None)
     assert res["iterations_completed"] == 1
     assert res["total_steps"] > 0
+
+
+def test_bc_warmstart_and_loop_guard(tmp_path: Path) -> None:
+    from training.rl.bc_warmstart import run_bc_warmstart
+
+    cfg = get_preset("smoke")
+    cfg.device = "cpu"
+    cfg.ppo.run_dir = str(tmp_path / "bc_run")
+    card_cache = tmp_path / "cards.pt"
+    ckpt = tmp_path / "bc.pt"
+    bc_res = run_bc_warmstart(
+        cfg,
+        out_ckpt=ckpt,
+        card_cache_path=card_cache,
+        n_games=2,
+        record_seats=2,
+        epochs=1,
+        batch_size=32,
+        eval_games=0,
+    )
+    assert bc_res["bc_samples"] > 0
+    assert Path(bc_res["out_ckpt"]).is_file()
+
+    # Resume PPO from BC checkpoint and verify mixed 6-RL/2-Bot + eval_avg_place logging
+    cfg.ppo.eval_interval = 1
+    cfg.ppo.eval_games = 2
+    trainer = PPOTrainer(cfg, card_cache_path=card_cache)
+    res = trainer.train(max_iterations=1, resume=ckpt)
+    assert res["iterations_completed"] == 1
+    assert "eval_avg_place" in res["last_metrics"]
+    assert "loop_frac" in res["last_metrics"]
