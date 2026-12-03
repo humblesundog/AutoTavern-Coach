@@ -617,3 +617,31 @@ fn m3a_batch6_new_heroes_mukla_and_modified_tw_cards() {
     g.apply(0, Action::Activate(1)).unwrap(); // Bloodbinder Activate(0): 5 Blood Gems
     assert_eq!(g.players[0].hand.len(), 5);
 }
+
+#[test]
+fn make_golden_scarlet_survivor_stays_completed_after_on_create() {
+    use taverngym::content::make_golden;
+    let mut g = game(37264);
+    set_board(&mut g, 0, &["BG35_814"]); // Scarlet Survivor 3/3 (Mission: reach 6 Atk -> Divine Shield)
+    // Complete Mission before gilding so make_golden resets it prior to on_create.
+    let eid = g.players[0].board[0].eid;
+    g.with_recruit(0, |c| c.buff(eid, 3, 0));
+    assert!(g.players[0].board[0].mission_done);
+    assert!(g.players[0].board[0].has(Kw::DIVINE_SHIELD));
+
+    make_golden(&mut g.players[0].board[0]);
+    let m = &g.players[0].board[0];
+    assert!(m.golden);
+    assert!(m.has(Kw::DIVINE_SHIELD));
+    assert!(
+        m.mission_done,
+        "Golden Scarlet Survivor (atk >= 6) must keep mission_done=true from on_create"
+    );
+
+    // Losing Divine Shield and receiving a stat buff in combat must NOT re-grant Divine Shield.
+    let mut c = combat_ctx(&mut g);
+    let e = c.boards[0][0].eid;
+    c.minion_mut(e).unwrap().remove(Kw::DIVINE_SHIELD);
+    c.buff(e, 2, 2);
+    assert!(!c.minion(e).unwrap().has(Kw::DIVINE_SHIELD));
+}

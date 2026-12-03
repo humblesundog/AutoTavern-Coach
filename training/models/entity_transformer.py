@@ -3,7 +3,7 @@
 Architecture highlights:
 - Dynamically parses TavernGym observations via ObsLayout into 1 Global + 56 Entity Tokens:
   Board(7) + Hand(10) + Shop(8) + Choice(16) + Opponents(7) + OwnedTrinkets(8) = 56 entities.
-- Shared CardEncoder fuses learnable card-ID embedding + normalized card_static (66 dims)
+- Shared CardEncoder fuses learnable card-ID embedding + normalized card_static (67 dims)
   + frozen rule-text embedding for strong cross-card and cross-patch generalization.
 - Pre-LN Transformer blocks with RMSNorm, SwiGLU FFN, and PyTorch SDPA (FlashAttention-ready).
 - PointerActionHead maps all 245 discrete actions directly to their corresponding entity tokens

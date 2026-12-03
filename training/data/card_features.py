@@ -116,7 +116,7 @@ def prepare_card_table(
         "game_version": game_version,
         "server_rules_version": taverngym.server_rules_version(),
         "n_cards": taverngym.N_CARDS,
-        "static": static,  # [N_CARDS, 66]
+        "static": static,  # [N_CARDS, 67]
         "text_emb": text_emb,  # [N_CARDS, text_dim]
         "text_encoder": used_encoder,
     }

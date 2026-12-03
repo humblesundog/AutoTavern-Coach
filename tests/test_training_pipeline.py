@@ -246,7 +246,12 @@ def test_backend_api_endpoints() -> None:
 
     r_quiz = client.get("/api/quiz/tasks?limit=5")
     assert r_quiz.status_code == 200
-    assert len(r_quiz.json()) > 0
+    quiz_tasks = r_quiz.json()
+    assert len(quiz_tasks) > 0
+    # Verify a frozen 37.0.2 TavernBench quiz snapshot loads cleanly into Sandbox on 37.2.
+    r_quiz_sb = client.post("/api/sandbox/new", json={"state_json": quiz_tasks[0]["state_json"]})
+    assert r_quiz_sb.status_code == 200
+    assert "session_id" in r_quiz_sb.json()
 
     r_eval = client.post("/api/train/eval-bench", json={"checkpoint_path": None, "max_tasks": 4, "combat_sims": 32})
     assert r_eval.status_code == 200

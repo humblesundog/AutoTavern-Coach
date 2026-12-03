@@ -30,7 +30,7 @@ class PowerLogWatcher:
         self,
         log_path: str | Path,
         store: MatchStore,
-        patch_version: str = "37.0.2",
+        patch_version: str = "37.2",
         mmr_estimate: int = 0,
         on_snapshot: Callable[[dict], None] | None = None,
         poll_interval: float = 0.5,

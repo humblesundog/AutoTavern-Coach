@@ -119,7 +119,7 @@ _LEGACY_37_0_2_CARD_TABLE = 0x9656B149B0AD6DA7
 _LEGACY_37_0_2_POOL_LEN = 3983
 
 
-def _load_bench_game(state_json: str | dict[str, Any]) -> taverngym.Game:
+def load_bench_game(state_json: str | dict[str, Any]) -> taverngym.Game:
     raw = state_json if isinstance(state_json, str) else json.dumps(state_json)
     if str(_LEGACY_37_0_2_CARD_TABLE) in raw:
         st = json.loads(raw)
@@ -146,7 +146,7 @@ def _solve_bench_task(
     state_json = state_rec.get("state")
     if not state_json:
         return None
-    g = _load_bench_game(state_json)
+    g = load_bench_game(state_json)
     category = prompt_item.get("category", "")
     scenario = prompt_item.get("scenario", "")
 

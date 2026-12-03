@@ -725,6 +725,13 @@ pub fn make_golden(m: &mut Minion) {
     }
     m.triple_reward = true;
     m.activations = 0;
+    // Reset a completed Mission before `on_create` runs so Golden cards whose own
+    // `on_create` immediately satisfies their Mission (e.g. Scarlet Survivor 6/6) keep
+    // `mission_done = true`.
+    if db().get(g).mech.has(crate::types::Mech::MISSION) && m.mission_done {
+        m.mission_done = false;
+        m.counter = 0;
+    }
     if let Some(s) = script(g) {
         // Uses counted up this turn start again; uses counted down are set by `on_create`.
         if s.has_flag(flag::TURN_USES) {
@@ -733,10 +740,6 @@ pub fn make_golden(m: &mut Minion) {
         if let Some(f) = s.on_create {
             f(m);
         }
-    }
-    if db().get(g).mech.has(crate::types::Mech::MISSION) && m.mission_done {
-        m.mission_done = false;
-        m.counter = 0;
     }
     if let Some((f, part)) = part {
         m.counter = 0;

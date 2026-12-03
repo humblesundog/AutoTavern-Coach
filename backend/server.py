@@ -29,7 +29,7 @@ from training.data.card_features import prepare_card_table
 from training.data.log_watcher import PowerLogWatcher, detect_default_log_paths
 from training.data.match_store import MatchStore
 from training.data.powerlog_parser import PowerLogParser, parse_power_log_file
-from training.eval.bench_eval import evaluate_checkpoint_on_bench, load_tavernbench_tasks
+from training.eval.bench_eval import evaluate_checkpoint_on_bench, load_bench_game, load_tavernbench_tasks
 from training.models.checkpoint import current_engine_contract, load_checkpoint
 from training.rl.ppo_trainer import PPOTrainer
 
@@ -297,7 +297,7 @@ class SandboxDebugReq(BaseModel):
 def sandbox_new(req: SandboxNewReq) -> dict[str, Any]:
     sid = uuid.uuid4().hex[:10]
     if req.state_json:
-        g = taverngym.Game.from_json(req.state_json)
+        g = load_bench_game(req.state_json)
     else:
         g = taverngym.Game(req.seed)
         # Advance through hero select automatically if requested so user lands in Recruit phase
