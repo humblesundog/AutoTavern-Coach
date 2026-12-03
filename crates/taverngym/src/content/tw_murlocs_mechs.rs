@@ -196,7 +196,7 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                     for _ in 0..me.g() {
                         for &t in &targets {
                             if c.minion(t).is_some() {
-                                c.cast_spell(me.side, cid("BG36_624"), 0, t, 0);
+                                c.you_cast(me.side, cid("BG36_624"), 0, t, 0);
                             }
                         }
                     }

@@ -390,9 +390,7 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
         (
             "EBG_Spell_017",
             target_spell(TargetSpec::FriendlyNonGoldenMaxTier(4), |c, _, t| {
-                if let Some(m) = c.minion_mut(t) {
-                    make_golden(m);
-                }
+                c.gild(t);
             }),
         ),
         // Lost Staff of Hamuul: choose a minion; Refresh the Tavern with minions of its type.

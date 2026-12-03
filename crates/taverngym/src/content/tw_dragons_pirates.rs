@@ -221,7 +221,7 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
             Script {
                 end_of_turn: Some(|c, me| {
                     for _ in 0..2 * me.g() {
-                        c.cast_spell(me.side, cid(AZERITE_EMPOWERMENT), 0, 0, 0);
+                        c.you_cast(me.side, cid(AZERITE_EMPOWERMENT), 0, 0, 0);
                     }
                 }),
                 ..E

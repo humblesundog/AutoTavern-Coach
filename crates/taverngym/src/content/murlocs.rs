@@ -244,11 +244,18 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
             Script {
                 end_of_turn: Some(|c, me| {
                     let found = c.player_ref(me.side).and_then(|p| {
-                        p.hand.iter().find_map(|h| match h.item {
-                            Item::Spell { card, data } if is_tavern_spell_instance(card, data) => {
-                                Some((card, data, (h.spell_bonus_atk, h.spell_bonus_hp)))
+                        p.hand.iter().find_map(|h| {
+                            if h.locked != 0 {
+                                return None;
                             }
-                            _ => None,
+                            match h.item {
+                                Item::Spell { card, data }
+                                    if is_tavern_spell_instance(card, data) =>
+                                {
+                                    Some((card, data, (h.spell_bonus_atk, h.spell_bonus_hp)))
+                                }
+                                _ => None,
+                            }
                         })
                     });
                     let Some((sp_card, data, bonus)) = found else {
@@ -274,7 +281,7 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                             0
                         };
                         let prev = std::mem::replace(&mut c.hand_spell_bonus, bonus);
-                        c.cast_spell(me.side, sp_card, data, target, opt);
+                        c.you_cast(me.side, sp_card, data, target, opt);
                         c.hand_spell_bonus = prev;
                     }
                 }),
@@ -286,25 +293,17 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
             "BG33_893",
             Script {
                 on_event: Some(|c, me, e| {
-                    let ok = match e {
-                        Event::Played { side, played, .. } => {
-                            *side == me.side
-                                && played.source != me.eid
-                                && (1..=3).contains(&played.tier)
-                        }
-                        Event::SpellCast { side, card, .. } if c.cast_from_hand => {
-                            let t = db().get(*card).tier;
-                            *side == me.side && (1..=3).contains(&t)
-                        }
-                        _ => false,
-                    };
-                    if ok {
+                    if let Event::CardPlayed { side, card, eid } = e
+                        && *side == me.side
+                        && *eid != me.eid
+                        && (1..=3).contains(&db().get(*card).tier)
+                    {
                         for t in c.friendly_where(me.side, |m| m.is(Races::MURLOC)) {
                             c.buff(t, 4 * me.g(), 4 * me.g());
                         }
                     }
                 }),
-                listens: ev::PLAYED | ev::SPELL_CAST,
+                listens: ev::CARD_PLAYED,
                 ..E
             },
         ),

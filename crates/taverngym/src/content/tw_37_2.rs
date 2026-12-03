@@ -996,9 +996,7 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
             "BG37_Giant_524",
             Script {
                 on_event: Some(|c, me, event| {
-                    if matches!(*event, Event::SpellCast { side, target, .. } if side == me.side && target == me.eid)
-                        && turn_use(c, me.eid, 2)
-                    {
+                    if aimed_at_me(c, me, event) && turn_use(c, me.eid, 2) {
                         spell_supply(c, me, "BG36_305");
                     }
                 }),
@@ -1098,9 +1096,7 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
             Script {
                 battlecry: Some(|c, me, _| select_murloc_to_gild(c, me, me.g(), 0)),
                 followup: Some(|c, me, target| {
-                    if let Some(m) = c.minion_mut(target) {
-                        make_golden(m);
-                    }
+                    c.gild(target);
                     if me.data > 1 {
                         select_murloc_to_gild(c, me, me.data - 1, target);
                     }
@@ -1121,7 +1117,7 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                     let mut apprentice = c.new_minion(side, cid("BG33_890t"));
                     apprentice.counter = i32::from(pick.card().0) + 1;
                     c.add_to_hand(side, Item::Minion(apprentice));
-                    Some(pick)
+                    None
                 }),
                 ..E
             },
@@ -1154,6 +1150,7 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                 on_event: Some(|c, me, event| {
                     if let Event::GemPlayed { side, target } = *event
                         && side == me.side
+                        && c.cast_from_hand
                         && turn_use(c, me.eid, 3 * me.g())
                     {
                         c.give_kw_temp(target, Kw::RESILIENT);
@@ -1485,7 +1482,7 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
             Script {
                 activate: Some((3, TargetSpec::None, |c, me, _| {
                     let race = c.most_common_race(me.side).unwrap_or(Races::NONE);
-                    gifted_discover(c, me, race, 4, c.tier(me.side).max(6), me.g());
+                    gifted_discover(c, me, race, 4, c.tier(me.side).max(4), me.g());
                 })),
                 discover_pick: Some(take_gifted_pick),
                 ..E
@@ -1627,8 +1624,9 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
             "BG37_Giant_902",
             Script {
                 on_event: Some(|c, me, event| {
-                    if let Event::CardPlayed { side, card, .. } = *event
+                    if let Event::CardPlayed { side, card, eid } = *event
                         && side == me.side
+                        && eid != me.eid
                     {
                         let tier = db().get(card).tier;
                         let bonus = 2 * me.g();

@@ -81,9 +81,7 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                     let n = (me.g() as usize).saturating_sub(usize::from(t != 0));
                     picks.extend(rest.into_iter().take(n));
                     for t in picks {
-                        if let Some(m) = c.minion_mut(t) {
-                            make_golden(m);
-                        }
+                        c.gild(t);
                     }
                 }),
                 battlecry_target: TargetSpec::FriendlyEligiblePirate,

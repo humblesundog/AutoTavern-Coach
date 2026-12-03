@@ -688,6 +688,11 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
             Script {
                 deathrattle: Some(|c, me| {
                     if c.combat {
+                        // If triggered while N'Zoth is still alive (e.g. Monstrous Macaw),
+                        // return that live N'Zoth to sleep so two N'Zoths can never coexist.
+                        if let Some((s, idx)) = c.locate(me.eid) {
+                            c.boards[s].remove(idx);
+                        }
                         c.cs[me.side].deity_awakened = false;
                         c.cs[me.side].deity_eid = 0;
                         c.cs[me.side].aberration_deaths = 0;

@@ -614,7 +614,7 @@ pub fn do_attack(ctx: &mut Ctx, side: Side, attacker: EntityId, defender: Entity
     let atk_a = a.atk;
     let atk_d = d.atk;
     let effective_atk_a = if d.has(Kw::RESILIENT) && atk_a > 0 {
-        (atk_a + 1) / 2
+        atk_a / 2 + atk_a % 2
     } else {
         atk_a
     };
@@ -636,21 +636,25 @@ pub fn do_attack(ctx: &mut Ctx, side: Side, attacker: EntityId, defender: Entity
     } else {
         vec![]
     };
-    // The exchange deals all its damage first, then the damage triggers fire; Cleave carries
-    // Venomous to every target it hits.
+    // The exchange deals all its damage first, then the damage triggers fire.
+    // Patch 37.2: Cleave deals attack damage to adjacent targets (halved by Resilient),
+    // and Venomous applies only to the primary target (not adjacent Cleave targets).
     ctx.defer_hits = true;
-    let venom = ctx.minion(attacker).is_some_and(|m| m.has(Kw::VENOMOUS));
-    ctx.keep_venom = cleave && venom;
-    let mut dealt = ctx.damage_attack(attacker, defender, atk_a);
-    for n in splash {
-        dealt = dealt.saturating_add(ctx.damage(attacker, n, atk_a));
-    }
-    if ctx.keep_venom {
-        ctx.keep_venom = false;
-        if dealt > 0
+    let _dealt = ctx.damage_attack(attacker, defender, atk_a);
+    if !splash.is_empty() {
+        let had_venom = ctx.minion(attacker).is_some_and(|m| m.has(Kw::VENOMOUS));
+        if had_venom
             && let Some(m) = ctx.minion_mut(attacker)
         {
             m.remove(Kw::VENOMOUS);
+        }
+        for n in splash {
+            ctx.damage_attack(attacker, n, atk_a);
+        }
+        if had_venom
+            && let Some(m) = ctx.minion_mut(attacker)
+        {
+            m.give(Kw::VENOMOUS);
         }
     }
     if !immune_attacking {

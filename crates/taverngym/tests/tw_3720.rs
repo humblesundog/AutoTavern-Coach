@@ -656,3 +656,51 @@ fn voidpriest_copies_discarded_cards_up_to_turn_cap() {
         assert_eq!(g.players[0].hand[0].item.card(), cid("BG_ICC_026t"));
     }
 }
+
+#[test]
+fn tw_3720_cross_audit_regressions() {
+    // 1. Timewarped Emissary (BG37_Giant_524) only triggers on spells aimed at itself.
+    let mut g = game(37290);
+    set_board(&mut g, 0, &["BG37_Giant_524", "BG37_400"]);
+    g.players[0].hand.clear();
+    give(&mut g, 0, "BG28_897"); // Banana
+    let other_eid = g.players[0].board[1].eid;
+    g.with_recruit(0, |c| c.you_cast(0, cid("BG28_897"), 0, other_eid, 0));
+    assert_eq!(g.players[0].hand.len(), 1, "spell on another minion must not trigger Emissary");
+
+    // 2. Timewarped Mycologist (BG37_Giant_805) Discover gives only 1 copy, not 2.
+    let mut g = game(37291);
+    set_board(&mut g, 0, &["BG37_Giant_805"]);
+    g.players[0].hand.clear();
+    g.apply(0, Action::Activate(0)).unwrap();
+    g.apply(0, Action::Choose(0)).unwrap();
+    assert_eq!(g.players[0].hand.len(), 1, "Mycologist must not duplicate the Discovered spell");
+
+    // 3. Timewarped Tour Group (BG37_Giant_902) does not double-trigger from its own Mission completion.
+    let mut g = game(37292);
+    set_board(&mut g, 0, &["BG37_Giant_902"]);
+    let (a0, h0) = (g.players[0].board[0].atk, g.players[0].board[0].hp);
+    g.with_recruit(0, |c| {
+        let eid = c.boards[0][0].eid;
+        c.complete_mission(0, eid);
+    });
+    assert_eq!(
+        (g.players[0].board[0].atk, g.players[0].board[0].hp),
+        (a0, h0),
+        "Tour Group must ignore its own Mission completion"
+    );
+
+    // 4. Timewarped Wallow (BG37_Giant_892) uses tier.max(4) at Tier 4 (no Tier 5/6 leak).
+    let mut g = game(37293);
+    g.players[0].tier = 4;
+    set_board(&mut g, 0, &["BG37_Giant_892"]);
+    g.players[0].hand.clear();
+    end_turn_all(&mut g);
+    assert!(
+        g.players[0]
+            .hand
+            .iter()
+            .all(|h| db().get(h.item.card()).tier <= 4),
+        "Tier 4 Wallow must only discover/grant up to Tier 4 minions"
+    );
+}

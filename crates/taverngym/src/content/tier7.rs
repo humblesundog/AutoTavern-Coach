@@ -47,9 +47,7 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                     let n = (me.g() as usize).saturating_sub(usize::from(t != 0));
                     picks.extend(rest.into_iter().take(n));
                     for t in picks {
-                        if let Some(m) = c.minion_mut(t) {
-                            make_golden(m);
-                        }
+                        c.gild(t);
                     }
                 }),
                 battlecry_target: TargetSpec::FriendlyNonGoldenMaxTier(6),
@@ -234,17 +232,22 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                 ..E
             },
         ),
-        // Stone Age Slab: once per turn, after you buy a minion, give it +20/+20 and double
-        // (triple) its stats (counter = used this turn).
+        // Stone Age Slab (Patch 37.2): Activate (0): Give the next minion you buy this turn
+        // +20/+20 and double (triple) its stats. (`counter` = armed charges remaining this turn.)
         (
             "BG34_950",
             Script {
                 flags: flag::TURN_USES,
+                activate: Some((0, TargetSpec::None, |c, me, _| {
+                    if let Some(m) = c.minion_mut(me.eid) {
+                        m.counter = m.counter.saturating_add(1);
+                    }
+                })),
                 on_event: Some(|c, me, e| {
                     let Event::Bought { side, eid, .. } = e else {
                         return;
                     };
-                    if *side != me.side || c.minion(me.eid).is_none_or(|m| m.counter > 0) {
+                    if *side != me.side || c.minion(me.eid).is_none_or(|m| m.counter <= 0) {
                         return;
                     }
                     let Some((a, h)) = c
@@ -256,7 +259,7 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                         return;
                     };
                     if let Some(m) = c.minion_mut(me.eid) {
-                        m.counter = 1;
+                        m.counter -= 1;
                     }
                     let mult = if me.golden { 3 } else { 2 };
                     let extra = |v: i32| {

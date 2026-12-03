@@ -139,6 +139,7 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
 pub fn scripts_p1() -> Vec<(&'static str, Script)> {
     vec![
         // Scarlet Survivor (Patch 37.2): Mission: Once this reaches 6 Attack, gain Divine Shield permanently.
+        // Evaluates both on board entry (`SUMMONED`) and on stat changes (`on_stats`), never before play.
         (
             "BG35_814",
             Script {
@@ -149,12 +150,15 @@ pub fn scripts_p1() -> Vec<(&'static str, Script)> {
                         c.give_kw_perm(me.side, me.eid, Kw::DIVINE_SHIELD);
                     }
                 }),
-                on_create: Some(|m| {
-                    if m.atk >= 6 {
-                        m.mission_done = true;
-                        m.give(Kw::DIVINE_SHIELD);
+                on_event: Some(|c, me, e| {
+                    if matches!(e, Event::Summoned { side, eid } if *side == me.side && *eid == me.eid)
+                        && c.minion(me.eid).is_some_and(|m| !m.mission_done && m.atk >= 6)
+                        && c.complete_mission(me.side, me.eid)
+                    {
+                        c.give_kw_perm(me.side, me.eid, Kw::DIVINE_SHIELD);
                     }
                 }),
+                listens: ev::SUMMONED,
                 ..E
             },
         ),
@@ -318,7 +322,7 @@ pub fn scripts_p1() -> Vec<(&'static str, Script)> {
                         return;
                     }
                     for _ in 0..me.g() {
-                        c.cast_spell(me.side, cid("BG28_814"), 0, t, 0);
+                        c.you_cast(me.side, cid("BG28_814"), 0, t, 0);
                     }
                 }),
                 battlecry_target: TargetSpec::FriendlyRace(Races::DRAGON),
@@ -391,31 +395,7 @@ pub fn scripts_p1() -> Vec<(&'static str, Script)> {
             Script {
                 activate: Some((1, TargetSpec::FriendlyOther, |c, me, t| {
                     let mult = c.end_of_turn_mult(me.side) * (me.g() as u32);
-                    let Some((card, golden, attached)) = c
-                        .minion(t)
-                        .map(|m| (m.card, m.golden, m.attached.clone()))
-                    else {
-                        return;
-                    };
-                    let cards: Vec<CardId> =
-                        std::iter::once(card).chain(attached).collect();
-                    for _ in 0..mult {
-                        for cid_part in &cards {
-                            if let Some(fx) = script(*cid_part).and_then(|s| s.end_of_turn) {
-                                let pos = c.locate(t).map_or(0, |(_, i)| i);
-                                let sub = Me {
-                                    side: me.side,
-                                    eid: t,
-                                    card: *cid_part,
-                                    golden,
-                                    opt: 0,
-                                    pos,
-                                    data: 0,
-                                };
-                                fx(c, sub);
-                            }
-                        }
-                    }
+                    c.run_minion_hook(me.side, t, |s| s.end_of_turn, mult, "end of turn");
                 })),
                 ..E
             },
@@ -455,7 +435,7 @@ pub fn scripts_p1() -> Vec<(&'static str, Script)> {
             Script {
                 activate: Some((2, TargetSpec::None, |c, me, _| {
                     for _ in 0..me.g() {
-                        c.cast_spell(me.side, cid("BG37_311"), 0, 0, 0);
+                        c.you_cast(me.side, cid("BG37_311"), 0, 0, 0);
                     }
                 })),
                 on_event: Some(|c, me, e| {

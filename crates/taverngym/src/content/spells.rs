@@ -467,16 +467,25 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
             },
         ),
         // Echoing Roar: Give a friendly minion "At the end of your turn, gain +3/+3."
+        // Preserves Squirky's per-card hand_spell_bonus packed into `attachment_data`.
         (
             "BG28_814",
             Script {
                 spell: Some(|c, me, t| {
+                    let (ba, bh) = c.hand_spell_bonus;
+                    let packed = ((ba.clamp(-32768, 32767) as i16 as u16 as u32)
+                        | ((bh.clamp(-32768, 32767) as i16 as u16 as u32) << 16))
+                        as i32;
                     if let Some(m) = c.find_any_mut(t) {
-                        m.attached.push(me.card);
+                        m.attach(me.card, packed);
                     }
                 }),
                 spell_target: TargetSpec::Friendly,
-                end_of_turn: Some(|c, me| c.buff(me.eid, 3, 3)),
+                end_of_turn: Some(|c, me| {
+                    let da = (me.data as i16) as i32;
+                    let dh = ((me.data >> 16) as i16) as i32;
+                    c.buff(me.eid, 3i32.saturating_add(da), 3i32.saturating_add(dh));
+                }),
                 ..E
             },
         ),
@@ -485,13 +494,21 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
             "BG37_311",
             Script {
                 spell: Some(|c, me, _| {
+                    let (ba, bh) = c.hand_spell_bonus;
+                    let packed = ((ba.clamp(-32768, 32767) as i16 as u16 as u32)
+                        | ((bh.clamp(-32768, 32767) as i16 as u16 as u32) << 16))
+                        as i32;
                     for e in c.friendly_where(me.side, |m| m.is(Races::DRAGON)) {
                         if let Some(m) = c.minion_mut(e) {
-                            m.attached.push(me.card);
+                            m.attach(me.card, packed);
                         }
                     }
                 }),
-                end_of_turn: Some(|c, me| c.buff(me.eid, 2, 2)),
+                end_of_turn: Some(|c, me| {
+                    let da = (me.data as i16) as i32;
+                    let dh = ((me.data >> 16) as i16) as i32;
+                    c.buff(me.eid, 2i32.saturating_add(da), 2i32.saturating_add(dh));
+                }),
                 ..E
             },
         ),
@@ -547,8 +564,17 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
             tsp(ANY, |c, me, t| {
                 let tier = c.tier(me.side);
                 for _ in 0..2 {
-                    let Some(sp_card) = c.random_spell(|d| d.tier <= tier && d.cid != me.card)
-                    else {
+                    let castable: std::collections::HashSet<CardId> = db()
+                        .iter()
+                        .filter(|d| d.pools.spell && d.tier <= tier && d.cid != me.card)
+                        .filter(|d| {
+                            let spec = script(d.cid).map_or(TargetSpec::None, |s| s.spell_target);
+                            spec == TargetSpec::None
+                                || !c.legal_targets(me.side, spec, 0).is_empty()
+                        })
+                        .map(|d| d.cid)
+                        .collect();
+                    let Some(sp_card) = c.random_spell(|d| castable.contains(&d.cid)) else {
                         break;
                     };
                     let spec = script(sp_card).map_or(TargetSpec::None, |s| s.spell_target);
@@ -569,7 +595,7 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                     } else {
                         0
                     };
-                    c.cast_spell(me.side, sp_card, 0, target, opt);
+                    c.you_cast(me.side, sp_card, 0, target, opt);
                 }
             }),
         ),
@@ -725,9 +751,8 @@ pub fn make_golden(m: &mut Minion) {
     }
     m.triple_reward = true;
     m.activations = 0;
-    // Reset a completed Mission before `on_create` runs so Golden cards whose own
-    // `on_create` immediately satisfies their Mission (e.g. Scarlet Survivor 6/6) keep
-    // `mission_done = true`.
+    // Reset a completed Mission before `on_create` runs so a newly gilded minion can
+    // complete its Golden Mission (board-gilding callers run `Ctx::gild` -> `after_stats`).
     if db().get(g).mech.has(crate::types::Mech::MISSION) && m.mission_done {
         m.mission_done = false;
         m.counter = 0;

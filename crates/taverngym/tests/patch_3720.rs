@@ -400,6 +400,7 @@ fn m3a_batch3_mechs_and_undead() {
     {
         let mut c = combat_ctx(&mut g);
         c.run_board_hook(0, |s| s.start_of_combat, 1, "soc");
+        c.flush_waiting();
         assert_eq!(c.boards[0].len(), 2);
         let auto = &c.boards[0][1];
         assert_eq!(auto.card, cid("BG_TTN_401"));
@@ -620,22 +621,21 @@ fn m3a_batch6_new_heroes_mukla_and_modified_tw_cards() {
 
 #[test]
 fn make_golden_scarlet_survivor_stays_completed_after_on_create() {
-    use taverngym::content::make_golden;
     let mut g = game(37264);
     set_board(&mut g, 0, &["BG35_814"]); // Scarlet Survivor 3/3 (Mission: reach 6 Atk -> Divine Shield)
-    // Complete Mission before gilding so make_golden resets it prior to on_create.
+    // Complete Mission before gilding so `gild` resets it and immediately re-evaluates `on_stats`.
     let eid = g.players[0].board[0].eid;
     g.with_recruit(0, |c| c.buff(eid, 3, 0));
     assert!(g.players[0].board[0].mission_done);
     assert!(g.players[0].board[0].has(Kw::DIVINE_SHIELD));
 
-    make_golden(&mut g.players[0].board[0]);
+    g.with_recruit(0, |c| c.gild(eid));
     let m = &g.players[0].board[0];
     assert!(m.golden);
     assert!(m.has(Kw::DIVINE_SHIELD));
     assert!(
         m.mission_done,
-        "Golden Scarlet Survivor (atk >= 6) must keep mission_done=true from on_create"
+        "Golden Scarlet Survivor (atk >= 6) gilded on board must stay mission_done=true"
     );
 
     // Losing Divine Shield and receiving a stat buff in combat must NOT re-grant Divine Shield.
@@ -644,4 +644,85 @@ fn make_golden_scarlet_survivor_stays_completed_after_on_create() {
     c.minion_mut(e).unwrap().remove(Kw::DIVINE_SHIELD);
     c.buff(e, 2, 2);
     assert!(!c.minion(e).unwrap().has(Kw::DIVINE_SHIELD));
+
+    // A Golden Scarlet Survivor created in hand does NOT complete its Mission until played onto board.
+    let mut g2 = game(37265);
+    set_board(&mut g2, 0, &["BG37_Giant_902"]); // Timewarped Tour Group (Mission-completion listener)
+    let (tg_a, tg_h) = (g2.players[0].board[0].atk, g2.players[0].board[0].hp);
+    give(&mut g2, 0, "BG35_814_G");
+    let in_hand = g2.players[0].hand[0].item.as_minion().unwrap();
+    assert!(!in_hand.mission_done);
+    assert!(!in_hand.has(Kw::DIVINE_SHIELD));
+    play_last(&mut g2, 0);
+    let played = &g2.players[0].board[1];
+    assert!(played.mission_done && played.has(Kw::DIVINE_SHIELD));
+    assert!(
+        g2.players[0].board[0].atk > tg_a && g2.players[0].board[0].hp > tg_h,
+        "playing Golden Scarlet Survivor must fire MissionCompleted for listeners"
+    );
+}
+
+#[test]
+fn cross_audit_regressions() {
+    // 1. Resilient halves i32::MAX without overflow AND halves Cleave splash damage.
+    let mut g = game(37270);
+    set_board(&mut g, 0, &["BG37_400"]);
+    set_board(&mut g, 1, &["BG37_008", "BG37_400", "BG37_008"]);
+    g.players[0].board[0].set_stats(i32::MAX, 100);
+    g.players[0].board[0].give(Kw::CLEAVE);
+    g.players[1].board[0].set_stats(1, i32::MAX);
+    g.players[1].board[1].set_stats(1, 5);
+    g.players[1].board[2].set_stats(1, i32::MAX);
+    {
+        let mut c = combat_ctx(&mut g);
+        let a = c.boards[0][0].eid;
+        let d = c.boards[1][1].eid;
+        taverngym::combat::do_attack(&mut c, 0, a, d);
+        c.resolve_deaths();
+        let expected_dmg = i32::MAX / 2 + i32::MAX % 2;
+        assert_eq!(c.boards[1].len(), 2);
+        assert_eq!(c.boards[1][0].hp, i32::MAX - expected_dmg);
+        assert_eq!(c.boards[1][1].hp, i32::MAX - expected_dmg);
+    }
+
+    // 2. Free Travel Winner (BG30_103) only advances if it survives combat.
+    let mut g = game(37271);
+    set_board(&mut g, 0, &["BG30_103"]);
+    set_board(&mut g, 1, &["BG34_322"]); // 16/32 kills BG30_103
+    g.simulate_combat(0, Some(1), None);
+    assert_eq!(g.players[0].board[0].counter, 0, "died -> must not advance");
+    set_board(&mut g, 1, &["BG26_800t"]); // 0/1 Cubling -> BG30_103 survives
+    g.simulate_combat(0, Some(1), None);
+    assert_eq!(g.players[0].board[0].counter, 1, "survived -> advances by 1");
+
+    // 3. Magnetizing a Magnetic with Bonus Keywords emits BonusKeywordGained only for newly gained ones.
+    let mut g = game(37272);
+    set_board(&mut g, 0, &["BG37_886", "BG_TTN_401"]); // Crafty Cookfire + plain Mech host (no keywords)
+    give(&mut g, 0, "BG_BOT_911"); // Annoy-o-Module: Taunt + Divine Shield (2 newly gained Bonus Keywords!)
+    let hand = g.players[0].hand.len() - 1;
+    g.apply(0, Action::Magnetize { hand, board: 1 }).unwrap();
+    assert_eq!(g.players[0].board[0].counter, 2);
+    // Magnetizing a second Annoy-o-Module onto the same host adds 0 newly gained Bonus Keywords.
+    give(&mut g, 0, "BG_BOT_911");
+    let hand = g.players[0].hand.len() - 1;
+    g.apply(0, Action::Magnetize { hand, board: 1 }).unwrap();
+    assert_eq!(g.players[0].board[0].counter, 2);
+
+    // 4. Cunning Chameleon (BG37_321) delivers its Discover pick to hand.
+    let mut g = game(37273);
+    set_board(&mut g, 0, &["BG37_321"]);
+    g.players[0].gold = 5;
+    g.apply(0, Action::Activate(0)).unwrap();
+    assert!(matches!(g.players[0].pending.last(), Some(Pending::Discover { .. })));
+    g.apply(0, Action::Choose(0)).unwrap();
+    assert_eq!(g.players[0].hand.len(), 1, "picked Beast must enter hand");
+
+    // 5. Bloodfin Scholar (BG37_023) skips locked spells in hand.
+    let mut g = game(37274);
+    set_board(&mut g, 0, &["BG37_023", "BG37_400"]);
+    give(&mut g, 0, "BG28_897"); // Tavern Dish Banana
+    g.players[0].hand[0].locked = 2;
+    let before = stats(&g, 0);
+    g.with_recruit(0, |c| c.run_board_hook(0, |s| s.end_of_turn, 1, "eot"));
+    assert_eq!(stats(&g, 0), before, "locked hand spell must not be cast");
 }

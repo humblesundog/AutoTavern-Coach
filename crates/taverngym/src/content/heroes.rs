@@ -142,9 +142,7 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
         (
             "TB_BaconShop_HP_046",
             active(TargetSpec::FriendlyNonGoldenMaxTier(7), |c, _me, t| {
-                if let Some(m) = c.minion_mut(t) {
-                    super::spells::make_golden(m);
-                }
+                c.gild(t);
             }),
         ),
         // Kael'thas: after you buy 3 minions, get a Tavern Coin.

@@ -310,7 +310,7 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
             "BG34_Giant_305",
             Script {
                 avenge: Some((5, 5, |c, me| {
-                    give_n(c, me.side, BLOOD_GEM, 1);
+                    give_n(c, me.side, BLOOD_GEM, me.g() as usize);
                     gem_bonus(c, me.side, me.g(), me.g());
                 })),
                 ..E

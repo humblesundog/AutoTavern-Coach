@@ -305,9 +305,12 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                     {
                         m.gained_dr.push(item.card());
                         m.counter = m.counter.saturating_add(1);
-                        return None;
                     }
                     Some(item)
+                }),
+                on_merge: Some(|g, parts| {
+                    // Preserve temporary Deathrattle expiry count across a triple.
+                    g.counter = parts.iter().map(|p| p.counter.max(0)).sum();
                 }),
                 start_of_turn: Some(|c, me| {
                     if let Some(m) = c.minion_mut(me.eid) {
@@ -338,13 +341,14 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                         .player_ref(me.side)
                         .map_or(0, |p| p.stats.tavern_spells_cast);
                     let k = me.g().saturating_mul(2i32.saturating_add(cast));
-                    let spawned = c.summon_card(me.side, me.pos, cid("BG37_330t"), 1);
-                    for e in spawned {
-                        let extra = k.saturating_sub(1);
-                        if extra > 0 {
-                            c.buff(e, extra, extra);
-                        }
-                    }
+                    let mut m = c.new_minion(me.side, cid("BG37_330t"));
+                    let base = db().get(m.card);
+                    let da = k.saturating_sub(base.atk);
+                    let dh = k.saturating_sub(base.hp);
+                    m.atk = m.atk.saturating_add(da);
+                    m.hp = m.hp.saturating_add(dh);
+                    m.max_hp = m.max_hp.saturating_add(dh);
+                    c.summon(me.side, me.pos, m);
                 }),
                 shown: Some(|c, sh| {
                     let cast = c

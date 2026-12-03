@@ -284,7 +284,7 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
             Script {
                 activate: Some((1, TargetSpec::FriendlyRaceOther(Races::UNDEAD), |c, me, t| {
                     for _ in 0..me.g() {
-                        c.cast_spell(me.side, cid("BG37_900"), 0, t, 0);
+                        c.you_cast(me.side, cid("BG37_900"), 0, t, 0);
                     }
                 })),
                 ..E

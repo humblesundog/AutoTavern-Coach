@@ -254,7 +254,9 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
             "BG37_037",
             Script {
                 on_event: Some(|c, me, e| {
-                    if aimed_at_me(c, me, e) && c.advance_mission(me.side, me.eid, 1, 8) {
+                    if matches!(e, Event::SpellCast { side, target, .. } if *side == me.side && *target == me.eid)
+                        && c.advance_mission(me.side, me.eid, 1, 8)
+                    {
                         gem_bonus(c, me.side, 2 * me.g(), 3 * me.g());
                     }
                 }),

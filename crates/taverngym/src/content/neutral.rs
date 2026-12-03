@@ -165,6 +165,8 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
             },
         ),
         // Free Travel Winner: Mission: Once this minion survives combat, get 1 (2) Triple Rewards.
+        // Uses a player-level `persistent_event` watcher for `ev::DIED` (like Timewarped Winner)
+        // because the dying minion is removed from `boards` before `Event::Died` is dispatched.
         (
             "BG30_103",
             Script {
@@ -172,26 +174,38 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                     if let Some(m) = c.minion(me.eid)
                         && !m.mission_done
                     {
-                        let delta = 1 - m.counter;
-                        c.counter_perm(me.side, me.eid, delta);
+                        let base = db().normal_of(me.card);
+                        if let Some(p) = c.player_ref(me.side)
+                            && !p.effects.iter().any(|fx| fx.card == base)
+                        {
+                            c.add_player_effect(me.side, base, 1);
+                        }
+                        if let Some(wm) = c.warband_minion_mut(me.side, me.eid) {
+                            wm.counter = 1;
+                        }
                     }
                 }),
-                on_event: Some(|c, me, e| {
-                    if matches!(e, Event::Died { eid, .. } if *eid == me.eid)
+                persistent_event: Some(|c, me, e| {
+                    if let Event::Died {
+                        side, eid, card, ..
+                    } = e
+                        && *side == me.side
                         && c.combat
-                        && let Some(wm) = c.player(me.side).and_then(|p| {
-                            p.board.iter_mut().find(|m| m.eid == me.eid)
-                        })
+                        && db().normal_of(*card) == me.card
+                        && let Some(wm) = c.warband_minion_mut(me.side, *eid)
                     {
                         wm.counter = 0;
                     }
                 }),
-                listens: ev::DIED,
+                persistent_listens: ev::DIED,
                 start_of_turn: Some(|c, me| {
-                    if c.minion(me.eid)
-                        .is_some_and(|m| !m.mission_done && m.counter == 1)
-                        && c.complete_mission(me.side, me.eid)
-                    {
+                    let survived = c
+                        .minion(me.eid)
+                        .is_some_and(|m| !m.mission_done && m.counter == 1);
+                    if let Some(m) = c.minion_mut(me.eid) {
+                        m.counter = 0;
+                    }
+                    if survived && c.complete_mission(me.side, me.eid) {
                         for _ in 0..me.g() {
                             give_triple_reward(c, me.side);
                         }
@@ -230,24 +244,42 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                             controlled = controlled.union(m.races);
                         }
                     }
-                    let has_missing = c.g.universe.iter().any(|card| {
-                        let d = db().get(*card);
-                        d.tier <= tier
-                            && !d.races.is_none()
-                            && d.races != Races::ALL
-                            && !d.races.intersects(controlled)
-                    });
-                    for _ in 0..me.g() {
-                        if has_missing {
+                    // Missing lobby types that actually have at least one eligible minion at <= tier.
+                    let missing: Vec<Races> = Races::ALL
+                        .iter()
+                        .filter(|&r| {
+                            !controlled.intersects(r)
+                                && c.g.universe.iter().any(|card| {
+                                    let d = db().get(*card);
+                                    d.tier <= tier
+                                        && d.races != Races::ALL
+                                        && d.races.intersects(r)
+                                })
+                        })
+                        .collect();
+                    if missing.is_empty() {
+                        return;
+                    }
+                    if me.golden {
+                        // Golden: "Discover 2 minions of a type you don't control" (one chosen missing type).
+                        let chosen = *c.g.rng.pick(&missing).unwrap();
+                        for _ in 0..2 {
                             c.discover_minion(me.side, me.card, 3, |d| {
                                 d.tier <= tier
-                                    && !d.races.is_none()
                                     && d.races != Races::ALL
-                                    && !d.races.intersects(controlled)
+                                    && d.races.intersects(chosen)
                             });
-                        } else {
-                            c.discover_minion(me.side, me.card, 3, |d| d.tier <= tier);
                         }
+                    } else {
+                        let missing_mask = missing
+                            .iter()
+                            .copied()
+                            .fold(Races::NONE, |acc, r| acc.union(r));
+                        c.discover_minion(me.side, me.card, 3, |d| {
+                            d.tier <= tier
+                                && d.races != Races::ALL
+                                && d.races.intersects(missing_mask)
+                        });
                     }
                 }),
                 ..E

@@ -348,6 +348,8 @@ pub struct DeadRecord {
     pub deathrattle_cards: Vec<CardId>,
     /// Its minion types when it died (may differ from the card's printed types).
     pub races: Races,
+    /// Its keywords when it died.
+    pub kw: Kw,
     /// Board position it died at (among the survivors).
     pub pos: usize,
 }
@@ -381,6 +383,9 @@ pub enum SpaceReq {
     /// An awakening deity (runs its "after this awakens" effect once summoned), plus its target
     /// summon position (where the most recent Aberration died, Patch 37.2).
     Deity(Minion, usize),
+    /// Prototype Builder (BG37_018): resolves after Start of Combat and snapshots Bonus Keywords
+    /// at the moment the Ancestral Automaton is actually summoned.
+    PrototypeBuilder { builder: EntityId, golden: bool },
     /// A hand card summoned "for this combat only".
     FromHand(EntityId),
     /// The highest-Attack hand minion of a type, chosen when space appears (Diremuck Forager).
@@ -1357,6 +1362,15 @@ impl<'g> Ctx<'g> {
         f(self, me);
     }
 
+    /// Turn a minion (board, hand, or shop) Golden in place, and notify board `on_stats` hooks
+    /// (e.g. Scarlet Survivor reaching 6 Attack on board).
+    pub fn gild(&mut self, eid: EntityId) {
+        if let Some(m) = self.find_any_mut(eid) {
+            crate::content::make_golden(m);
+        }
+        self.after_stats(eid);
+    }
+
     /// Tarecgosa / Persistent Poet / Timewarped Poet: stats and Bonus Keywords gained in
     /// combat are kept on the warband copy (golden: double stats). Multiple sources take the
     /// largest multiplier.
@@ -1439,7 +1453,7 @@ impl<'g> Ctx<'g> {
     /// The lasting copy of a minion that is fighting on `side`: on its owner's warband, or
     /// on the ghost's (`last_board` of the dead player: what a ghost gains for good
     /// stays on its warband). None outside combat and for a minion made in this combat.
-    fn warband_minion_mut(&mut self, side: Side, eid: EntityId) -> Option<&mut Minion> {
+    pub fn warband_minion_mut(&mut self, side: Side, eid: EntityId) -> Option<&mut Minion> {
         if !self.combat {
             return None;
         }
@@ -1839,8 +1853,8 @@ impl<'g> Ctx<'g> {
             }
             return 0;
         }
-        let amount = if from_attack && m.has(Kw::RESILIENT) {
-            (amount + 1) / 2
+        let amount = if from_attack && m.has(Kw::RESILIENT) && amount > 0 {
+            amount / 2 + amount % 2
         } else {
             amount
         };
@@ -2104,6 +2118,7 @@ impl<'g> Ctx<'g> {
                         .filter(|&card| script(card).is_some_and(|s| s.deathrattle.is_some()))
                         .collect(),
                     races: m.races,
+                    kw: m.kw,
                     pos,
                 });
                 if m.is_card_id(crate::cardid!("BG25_008")) {
@@ -2203,10 +2218,18 @@ impl<'g> Ctx<'g> {
                 .collect();
             let mut back = [0usize; 2];
             for ((s, _, m), p) in dead.iter().zip(at) {
+                let final_pos = p + back[*s];
+                if m.races.intersects(Races::ABERRATION) && !is_deity_card(m.card) {
+                    self.cs[*s].last_aberration_death_pos = Some(final_pos);
+                }
                 if m.has(Kw::REBORN) {
                     let before = self.boards[*s].len();
-                    self.reborn(*s, p + back[*s], m);
-                    back[*s] += self.boards[*s].len().saturating_sub(before);
+                    self.reborn(*s, final_pos, m);
+                    let spawned = self.boards[*s].len().saturating_sub(before);
+                    back[*s] += spawned;
+                    if m.races.intersects(Races::ABERRATION) && !is_deity_card(m.card) {
+                        self.cs[*s].last_aberration_death_pos = Some(final_pos + spawned);
+                    }
                 }
             }
             // Reborn precedes Avenge. New Deathrattle/Reborn bodies do not count the
@@ -3045,6 +3068,30 @@ impl<'g> Ctx<'g> {
                             };
                             crate::content::deity_awakened(self, me);
                         }
+                    }
+                    SpaceReq::PrototypeBuilder { builder, golden } => {
+                        let raw_kw = self
+                            .minion(builder)
+                            .map(|m| m.kw)
+                            .or_else(|| self.cs[s].dead_copies.get(&builder).map(|m| m.kw))
+                            .or_else(|| {
+                                self.cs[s]
+                                    .dead
+                                    .iter()
+                                    .rev()
+                                    .find(|r| r.eid == builder)
+                                    .map(|r| r.kw)
+                            })
+                            .unwrap_or(Kw::NONE);
+                        let bkw = crate::content::bonus_keywords(raw_kw);
+                        let card = if golden {
+                            db().golden_of(crate::cardid!("BG_TTN_401"))
+                        } else {
+                            crate::cardid!("BG_TTN_401")
+                        };
+                        let mut m = self.new_minion(s, card);
+                        m.give(bkw);
+                        self.summon(s, pos, m);
                     }
                     SpaceReq::FromHand(hid) => {
                         self.summon_from_hand(s, hid, pos);
@@ -4472,6 +4519,7 @@ impl<'g> Ctx<'g> {
             TargetSpec::HandStatSpell => self
                 .player_ref(side)
                 .map(|p| {
+                    let gem = crate::cardid!("BG20_GEM");
                     p.hand
                         .iter()
                         .filter(|h| {
@@ -4479,7 +4527,7 @@ impl<'g> Ctx<'g> {
                                 h.item,
                                 Item::Spell { card, data }
                                     if crate::content::is_tavern_spell_instance(card, data)
-                                        && db().get(card).gives_stats
+                                        && (db().get(card).gives_stats || card == gem)
                             )
                         })
                         .map(|h| h.hid)

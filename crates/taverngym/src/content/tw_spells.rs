@@ -380,9 +380,7 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
         (
             "BG34_Treasure_955",
             tsp(TargetSpec::AnyNonGolden, |c, _, t| {
-                if let Some(m) = c.find_any_mut(t) {
-                    make_golden(m);
-                }
+                c.gild(t);
             }),
         ),
         // Timewarped Investment: Casts When Bought. Gain 1 extra Chronum at your next Timewarp.

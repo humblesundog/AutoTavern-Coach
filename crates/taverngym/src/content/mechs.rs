@@ -307,22 +307,18 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
         ),
         // Prototype Builder: Once you have space each combat, summon a (Golden) Ancestral Automaton.
         // Give it this minion's Bonus Keywords.
+        // Queued directly on `waiting` so it resolves AFTER Start of Combat completes and reads
+        // the Builder's live (or death-moment) Bonus Keywords at summon time.
         (
             "BG37_018",
             Script {
                 start_of_combat: Some(|c, me| {
-                    let bkw = c
-                        .minion(me.eid)
-                        .map(|m| bonus_keywords(m.kw))
-                        .unwrap_or(Kw::NONE);
-                    let card = if me.golden {
-                        db().golden_of(cid("BG_TTN_401"))
-                    } else {
-                        cid("BG_TTN_401")
-                    };
-                    let mut m = c.new_minion(me.side, card);
-                    m.give(bkw);
-                    c.when_space(me.side, crate::engine::SpaceReq::Minion(m));
+                    c.cs[me.side].waiting.push(
+                        crate::engine::SpaceReq::PrototypeBuilder {
+                            builder: me.eid,
+                            golden: me.golden,
+                        },
+                    );
                 }),
                 ..E
             },
@@ -398,7 +394,7 @@ pub fn scripts() -> Vec<(&'static str, Script)> {
                 on_event: Some(|c, me, e| {
                     if aimed_at_me(c, me, e) {
                         for _ in 0..me.g() {
-                            c.cast_spell(me.side, cid("BG33_817"), 0, 0, 0);
+                            c.you_cast(me.side, cid("BG33_817"), 0, 0, 0);
                         }
                     }
                 }),
@@ -435,14 +431,4 @@ fn give_random_magnetic(c: &mut Ctx, side: Side, n: usize) {
             c.give_card(side, card);
         }
     }
-}
-
-fn bonus_keywords(kw: Kw) -> Kw {
-    let mut out = Kw::NONE;
-    for k in BONUS_KWS {
-        if kw.has(k) {
-            out.set(k);
-        }
-    }
-    out
 }

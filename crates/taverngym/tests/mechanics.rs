@@ -2383,6 +2383,10 @@ fn stone_age_slab_and_beatboxer() {
     g.players[0].gold = 20;
     set_board(&mut g, 0, &["BG34_950"]);
     for k in 0..2 {
+        if k == 0 {
+            // Patch 37.2: Stone Age Slab is Activate (0) once per turn.
+            g.apply(0, Action::Activate(0)).unwrap();
+        }
         let slot = g.players[0]
             .shop
             .iter()
@@ -4602,7 +4606,9 @@ fn n7_cleave_carries_venomous_and_n6_damage_triggers_wait() {
     let d = c.boards[1][1].eid;
     taverngym::combat::do_attack(&mut c, 0, a, d);
     c.resolve_deaths();
-    assert!(c.boards[1].is_empty(), "all three hits were Venomous");
+    // Patch 37.2 bugfix: Venomous only kills the primary attacked target, not Cleave splash targets.
+    assert_eq!(c.boards[1].len(), 2, "only primary target died to Venomous");
+    assert!(c.boards[1].iter().all(|m| m.hp < m.max_hp));
 }
 
 #[test]
