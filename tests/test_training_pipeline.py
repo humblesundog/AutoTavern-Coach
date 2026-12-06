@@ -19,17 +19,56 @@ from training.config import get_preset
 from training.data.card_features import prepare_card_table
 from training.data.match_store import MatchStore
 from training.data.obs_parser import ObsLayout
-from training.data.powerlog_parser import parse_power_log_file
+from training.data.powerlog_parser import MinionSnapshot, OpponentSnapshot, ParsedMatch, TurnSnapshot, parse_power_log_file
 from training.eval.arena import evaluate_vs_bots
 from training.eval.bench_eval import evaluate_checkpoint_on_bench
 from training.models.checkpoint import load_checkpoint, save_checkpoint
 from training.models.entity_transformer import EntityTransformer
 from training.rl.distill import distill_policy
+from training.rl.league import OpponentLibraryAdapter
 from training.rl.ppo_trainer import PPOTrainer
 from training.scripts.transfer_weights import transfer_checkpoint_weights
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SAMPLE_LOG = REPO_ROOT / "training" / "data" / "sample_power.log"
+
+
+def test_opponent_library_uses_fresh_observations_once(tmp_path: Path) -> None:
+    library = MatchStore(tmp_path / "observations.db")
+    board = [MinionSnapshot(101, "BG28_300", atk=4, hp=2, permanent_atk=1, permanent_hp=1)]
+    seen_at_six = OpponentSnapshot(7, board=board, observed_turn=6, observation_source="combat_log")
+    seen_at_ten = OpponentSnapshot(7, board=board, observed_turn=10, observation_source="combat_log")
+    ambiguous = OpponentSnapshot(8, board=board)
+    match = ParsedMatch("observed", "37.2", mmr_estimate=8400, turns=[
+        TurnSnapshot(6, "combat", opponents=[seen_at_six]),
+        TurnSnapshot(6, "recruit", opponents=[seen_at_six]),
+        TurnSnapshot(9, "recruit", opponents=[seen_at_six, ambiguous]),
+        TurnSnapshot(10, "combat", opponents=[seen_at_ten]),
+    ])
+    assert library.ingest_match(match)["opponent_boards_added"] == 2
+    assert library.ingest_match(match)["opponent_boards_added"] == 2
+    assert library.get_match_turns("observed")[2]["opponents"][0]["observed_turn"] == 6
+
+    with library._conn() as conn:
+        conn.execute("""INSERT INTO opponent_boards (match_id, patch_version, turn, tier, board_json)
+                        VALUES ('observed', '37.2', 9, 4, '[]')""")
+    stats = library.opponent_library_stats("37.2")
+    assert stats["legacy_opponent_boards_excluded"] == 1
+    assert stats["total_opponent_boards"] == 2
+    out = tmp_path / "opponents.jsonl"
+    assert library.export_opponent_library(out, "37.2")["exported_boards"] == 2
+    entries = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
+    assert [(r["player_id"], r["turn"], r["observed_turn"], r["snapshot_turn"]) for r in entries] == [
+        (7, 6, 6, 6), (7, 10, 10, 10),
+    ]
+    assert entries[0]["total_stats"] == 2
+    assert entries[0]["mmr_source"] == "local_player_estimate"
+    with out.open("a", encoding="utf-8") as file:
+        file.write(json.dumps({"turn": 9, "board": entries[0]["board"]}) + "\n")
+        file.write(json.dumps({**entries[0], "observation_source": "visible_entities"}) + "\n")
+    adapter = OpponentLibraryAdapter(out, require_combat_observation=True)
+    assert adapter.total_entries == 2
+    assert adapter.sample_board(9, np.random.default_rng(1), exact_turn=True) is None
 
 
 def test_obs_layout_and_18m_parameter_count(tmp_path: Path) -> None:

@@ -151,6 +151,10 @@ class EntityTransformer(nn.Module):
         self.shop_pos = nn.Parameter(torch.randn(1, layout.n_shop, d) * 0.02)
         self.choice_pos = nn.Parameter(torch.randn(1, layout.n_choice, d) * 0.02)
         self.opp_pos = nn.Parameter(torch.randn(1, layout.n_opp, d) * 0.02)
+        self.opp_board_pos = (
+            nn.Parameter(torch.zeros(1, 1, layout.n_board, d))
+            if cfg.opponent_slot_encoding else None
+        )
         self.trinket_pos = nn.Parameter(torch.randn(1, layout.n_trinkets, d) * 0.02)
 
         # Transformer trunk
@@ -258,6 +262,8 @@ class EntityTransformer(nn.Module):
 
         # 5. Opponent tokens (7): public opp_f + opp_hero + attention-pooled last-seen board(7)
         opp_minions = self.opp_minion_proj(obs["opp_board_f"]) + self.card_enc(obs["opp_board_c"])
+        if self.opp_board_pos is not None:
+            opp_minions = opp_minions + self.opp_board_pos
         opp_m_mask = obs["opp_board_f"][:, :, :, 0] > 0.5  # [B, 7, 7]
         attn_logits = self.opp_board_attn_q(opp_minions).squeeze(-1)  # [B, 7, 7]
         attn_logits = attn_logits.masked_fill(~opp_m_mask, -1e4)

@@ -39,12 +39,16 @@ class AsyncSlotRolloutBuffer:
         self.completed_placements: list[int] = []
         self.completed_rewards: list[float] = []
         self.n_transitions = 0
+        self.orphan_terminals = 0
+        self.truncated_episodes = 0
 
     def reset_batch(self) -> None:
         self._ready_chunks.clear()
         self.completed_placements.clear()
         self.completed_rewards.clear()
         self.n_transitions = 0
+        self.orphan_terminals = 0
+        self.truncated_episodes = 0
 
     def add_step(
         self,
@@ -86,6 +90,8 @@ class AsyncSlotRolloutBuffer:
         rewards: np.ndarray,
         dones: np.ndarray,
         placements: np.ndarray,
+        *,
+        require_placement: bool = False,
     ) -> None:
         """Apply step rewards and flush completed trajectories with exact terminal placement labels."""
         for s in np.flatnonzero(slot_mask):
@@ -96,10 +102,15 @@ class AsyncSlotRolloutBuffer:
                 traj[-1]["r"] += r
             if dones[s_int]:
                 pl = int(placements[s_int])
-                if traj:
+                valid_placement = 1 <= pl <= 8
+                if not valid_placement:
+                    self.truncated_episodes += 1
+                if not traj and valid_placement:
+                    self.orphan_terminals += 1
+                if traj and (valid_placement or not require_placement):
                     self._flush_trajectory(traj, bootstrap_value=0.0, placement=pl)
-                    self._open[s_int] = []
-                if 1 <= pl <= 8:
+                self._open[s_int] = []
+                if valid_placement:
                     self.completed_placements.append(pl)
                     self.completed_rewards.append(r)
 

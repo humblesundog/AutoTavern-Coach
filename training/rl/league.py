@@ -37,7 +37,7 @@ class PFSPPool:
         self.pfsp_power = pfsp_power
         self.rng = np.random.default_rng(seed)
         self.snapshots: list[LeagueSnapshot] = []
-        self._active_idx: int = -1
+        self._active_id: str | None = None
         self._opponent_model: EntityTransformer | None = None
 
     def add_snapshot(self, model: EntityTransformer, iteration: int) -> str:
@@ -70,10 +70,10 @@ class PFSPPool:
             for p in self._opponent_model.parameters():
                 p.requires_grad_(False)
 
-        if self._active_idx != idx:
+        if self._active_id != snap.snap_id:
             self._opponent_model.load_state_dict(snap.state_dict, strict=True)
             self._opponent_model.eval()
-            self._active_idx = idx
+            self._active_id = snap.snap_id
         return self._opponent_model, snap.snap_id
 
     def record_result(self, snap_id: str, learner_avg_place: float, opponent_avg_place: float) -> None:
@@ -83,6 +83,17 @@ class PFSPPool:
                 win = 1.0 if learner_avg_place < opponent_avg_place else (0.5 if learner_avg_place == opponent_avg_place else 0.0)
                 s.learner_wins += win
                 break
+
+    def state_dict(self) -> dict[str, Any]:
+        return {
+            "rng": self.rng.bit_generator.state,
+            "snapshots": [vars(s).copy() for s in self.snapshots],
+        }
+
+    def load_state_dict(self, state: dict[str, Any]) -> None:
+        self.rng.bit_generator.state = state["rng"]
+        self.snapshots = [LeagueSnapshot(**row) for row in state["snapshots"]]
+        self._active_id = None
 
     def summary(self) -> list[dict[str, Any]]:
         return [
@@ -99,9 +110,14 @@ class PFSPPool:
 class OpponentLibraryAdapter:
     """Optional adapter for real Battlegrounds opponent boards collected from Power.log."""
 
-    def __init__(self, jsonl_path: str | Path | None = None):
+    def __init__(
+        self, jsonl_path: str | Path | None = None, *,
+        require_combat_observation: bool = False, patch_version: str | None = None,
+    ):
         self.by_turn: dict[int, list[dict]] = {}
         self.total_entries = 0
+        self.require_combat_observation = require_combat_observation
+        self.patch_version = patch_version
         if jsonl_path and Path(jsonl_path).is_file():
             self.load(jsonl_path)
 
@@ -114,16 +130,24 @@ class OpponentLibraryAdapter:
                 if not line:
                     continue
                 rec = json.loads(line)
+                if self.patch_version is not None and rec.get("patch_version") != self.patch_version:
+                    continue
                 t = int(rec.get("turn", 1))
+                if self.require_combat_observation and (
+                    rec.get("observation_source") != "combat_log"
+                    or rec.get("observed_turn") != t or rec.get("snapshot_turn") != t
+                    or not rec.get("player_id")
+                ):
+                    continue
                 self.by_turn.setdefault(t, []).append(rec)
                 self.total_entries += 1
         return self.total_entries
 
-    def sample_board(self, turn: int, rng: np.random.Generator) -> dict | None:
+    def sample_board(self, turn: int, rng: np.random.Generator, *, exact_turn: bool = False) -> dict | None:
         bucket = self.by_turn.get(turn)
         if not bucket:
             # Fall back to closest available turn
-            if not self.by_turn:
+            if exact_turn or not self.by_turn:
                 return None
             closest = min(self.by_turn.keys(), key=lambda k: abs(k - turn))
             bucket = self.by_turn[closest]

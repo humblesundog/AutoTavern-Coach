@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Literal
 
-PresetName = Literal["smoke", "rtx4060_18m", "colab_l4_18m", "cloud_a100_18m"]
+PresetName = Literal["smoke", "rtx4060_18m", "rtx4060_recovery", "colab_l4_18m", "cloud_a100_18m"]
 
 
 @dataclass
@@ -18,6 +18,7 @@ class ModelConfig:
     text_emb_dim: int = 128
     dropout: float = 0.0
     use_text_emb: bool = True
+    opponent_slot_encoding: bool = False
 
 
 @dataclass
@@ -27,6 +28,9 @@ class PPOConfig:
     threads: int = 6
     controlled_seats: int = 6
     rollout_steps: int = 256
+    complete_episode_batches: bool = False
+    pressure_opponents: bool = False
+    anchor_opponent: bool = False
     turn_action_caps: tuple[int, ...] = (15, 20, 25, 30, 40, 50, 60, 75, 90)
     freeze_presses_per_turn: int = 2
     loop_penalty: float = 0.01
@@ -160,6 +164,29 @@ PRESETS: dict[PresetName, TrainConfig] = {
         device="auto",
         text_encoder="hash",
         notes="Full 18M Entity Transformer adapted for local RTX 4060 (8GB VRAM, ~3.5GB peak) + 8-core / 16GB RAM.",
+    ),
+    "rtx4060_recovery": TrainConfig(
+        preset="rtx4060_recovery",
+        ppo=PPOConfig(
+            n_games=8,
+            threads=4,
+            controlled_seats=3,
+            learner_seats=1,
+            rollout_steps=2048,
+            complete_episode_batches=True,
+            lr=3e-5,
+            min_lr=1e-5,
+            ppo_epochs=2,
+            minibatch_size=128,
+            grad_accum_steps=8,
+            target_kl=0.05,
+            eval_games=64,
+            save_interval=20,
+            max_pool_size=4,
+            run_dir="runs/rtx4060_recovery",
+        ),
+        device="cuda",
+        notes="Complete-episode paired-experiment baseline on RTX 4060.",
     ),
     "colab_l4_18m": TrainConfig(
         preset="colab_l4_18m",

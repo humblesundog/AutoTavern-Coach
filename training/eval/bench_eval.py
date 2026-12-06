@@ -7,6 +7,8 @@ import json
 import statistics
 import time
 from collections import defaultdict
+from functools import lru_cache
+from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from typing import Any
 
@@ -81,38 +83,20 @@ def load_tavernbench_tasks(
     return tasks
 
 
+@lru_cache(maxsize=1)
+def _upstream_scorer():
+    path = REPO_ROOT / "tavernbench" / "tavernbench" / "score.py"
+    spec = spec_from_file_location("_autotavern_bench_score", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Cannot load the TavernBench scorer at {path}")
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.score_item
+
+
 def _score_prediction(label: dict[str, Any], pred: dict[str, Any] | None) -> tuple[int, float]:
-    """Score a structured prediction using TavernBench's scoring rules."""
-    if pred is None:
-        return 0, 0.0
-    kind = label.get("scoring", "exact")
-    try:
-        if kind == "exact":
-            a, b = pred.get("answer"), label["answer"]
-            if isinstance(b, str):
-                ok = isinstance(a, str) and a.strip().lower() == b.lower()
-            else:
-                ok = a == b
-            return int(ok), float(ok)
-        if kind == "brier":
-            p = {k: float(pred.get(k, 0.0)) for k in ("win", "tie", "loss")}
-            z = sum(p.values()) or 1.0
-            p = {k: v / z for k, v in p.items()}
-            q = label["answer"]
-            brier = sum((p[k] - q[k]) ** 2 for k in q)
-            ok = max(p, key=p.get) == max(q, key=q.get) and brier <= 0.1
-            return int(ok), max(0.0, 1.0 - brier / 2.0)
-        if kind == "numeric_rel":
-            a, b = float(pred.get("answer", 0.0)), float(label["answer"])
-            err = abs(a - b)
-            ok = err <= max(1.0, float(label.get("tol", 0.25)) * abs(b))
-            return int(ok), 1.0 - min(1.0, err / max(1.0, abs(b)))
-        if kind == "numeric_abs":
-            err = abs(float(pred.get("answer", 0.0)) - float(label["answer"]))
-            return int(err <= float(label.get("tol", 0.1))), 1.0 - min(1.0, err)
-    except (TypeError, ValueError, KeyError):
-        return 0, 0.0
-    return 0, 0.0
+    """Score with the same implementation as the released TavernBench answers."""
+    return _upstream_scorer()(label, pred)
 
 
 _LEGACY_37_0_2_CARD_TABLE = 0x9656B149B0AD6DA7
@@ -161,6 +145,18 @@ def _solve_bench_task(
             if n1 > n0:
                 return {"answer": "opponent"}
             return {"answer": "random"}
+        if scenario == "B5":
+            hp = float(state_rec.get("health", 15))
+            cap = float(state_rec.get("cap", 1e9))
+            n_rollouts = max(32, min(5000, combat_sims))
+            result = json.loads(g.debug(json.dumps({
+                "cmd": "combat_preview", "a": 0, "b": 1, "n": n_rollouts, "details": True,
+            })))
+            trials = [trial for trial in result["trials"] if not trial["truncated"]]
+            if not trials:
+                return None
+            lethal_hits = sum(trial["winner"] == 1 and min(trial["damage_taken"], cap) >= hp for trial in trials)
+            return {"answer": round(lethal_hits / len(trials), 4)}
         odds = advisor.combat_odds(g, seat=0, opp_seat=1, sims=combat_sims)
         if scenario == "B2":
             best = max(("win", "tie", "loss"), key=lambda k: odds[k])
@@ -169,18 +165,6 @@ def _solve_bench_task(
             return {"win": odds["win"], "tie": odds["tie"], "loss": odds["loss"]}
         if scenario == "B4":
             return {"answer": odds["avg_dmg_taken"]}
-        if scenario == "B5":
-            hp = float(state_rec.get("health", 15))
-            cap = float(state_rec.get("cap", 1e9))
-            n_rollouts = max(32, min(256, combat_sims))
-            lethal_hits = 0
-            for _ in range(n_rollouts):
-                r1 = json.loads(g.debug(json.dumps({"cmd": "combat_preview", "a": 0, "b": 1, "n": 1})))
-                if float(r1.get("win_b", 0.0)) > 0.5:
-                    dmg = min(float(r1.get("avg_damage_by_b", 0.0)), cap)
-                    if dmg >= hp:
-                        lethal_hits += 1
-            return {"answer": round(lethal_hits / n_rollouts, 4)}
         return {"win": odds["win"], "tie": odds["tie"], "loss": odds["loss"]}
 
     if category == "positioning" and state_rec.get("perms") and state_rec.get("answers"):
@@ -203,13 +187,15 @@ def _solve_bench_task(
 
     if "map" in state_rec:
         seat = int(state_rec.get("seat", 0))
-        action_map = {int(k): v for k, v in state_rec["map"].items()}
+        mask = np.frombuffer(g.legal_mask(seat), dtype=np.uint8).astype(bool)
+        action_map = {
+            int(k): v for k, v in state_rec["map"].items()
+            if 0 <= int(k) < len(mask) and mask[int(k)]
+        }
         if not action_map:
             return None
         if advisor.has_model:
             f_b, c_b = g.observe(seat)
-            m_b = g.legal_mask(seat)
-            mask = np.frombuffer(m_b, dtype=np.uint8).astype(bool)
             f_np = np.frombuffer(f_b, dtype="<f4").copy()
             c_np = np.frombuffer(c_b, dtype="<i4").copy()
             scores, _, _ = advisor.infer(f_np, c_np, mask)

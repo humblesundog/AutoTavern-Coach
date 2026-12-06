@@ -6,6 +6,7 @@ import argparse
 import json
 
 from training.config import PRESETS, get_preset
+from training.models.checkpoint import load_checkpoint
 from training.rl.ppo_trainer import PPOTrainer
 
 
@@ -14,6 +15,15 @@ def main() -> None:
     ap.add_argument("--preset", default="colab_l4_18m", choices=list(PRESETS.keys()))
     ap.add_argument("--run-dir", default="", help="Override checkpoint/metrics output directory")
     ap.add_argument("--iterations", type=int, default=0, help="Override total training iterations")
+    ap.add_argument("--max-steps", type=int, help="Stop after this many learner decisions, at a batch boundary")
+    ap.add_argument("--undiscounted-episode-returns", action="store_true",
+                    help="Use complete terminal returns for advantage and value targets")
+    ap.add_argument("--seed", type=int)
+    ap.add_argument("--pressure-opponents", action="store_true")
+    ap.add_argument("--anchor-opponent", action="store_true",
+                    help="Use one frozen KL anchor and tempo-style pressure for remaining opponent seats")
+    ap.add_argument("--opponent-slots", action="store_true", help="Learn the order of observed opponent boards")
+    ap.add_argument("--init", default="", help="Load only model weights into a new run")
     ap.add_argument("--n-games", type=int, default=0)
     ap.add_argument("--threads", type=int, default=0)
     ap.add_argument("--device", default="", choices=["", "auto", "cuda", "cpu"])
@@ -24,7 +34,25 @@ def main() -> None:
     ap.add_argument("--export-onnx", default="", help="Export final model to ONNX path after training")
     args = ap.parse_args()
 
+    if args.init and args.resume not in ("", "auto"):
+        ap.error("--init cannot be combined with an explicit resume checkpoint")
+    if args.max_steps is not None and args.max_steps <= 0:
+        ap.error("--max-steps must be positive")
+    if args.anchor_opponent and not (args.pressure_opponents and args.kl_anchor and args.kl_coef > 0):
+        ap.error("--anchor-opponent requires pressure opponents and a positive KL anchor")
     cfg = get_preset(args.preset)
+    if args.undiscounted_episode_returns:
+        if not cfg.ppo.complete_episode_batches:
+            ap.error("--undiscounted-episode-returns requires a complete-episode preset")
+        cfg.ppo.gamma = 1.0
+        cfg.ppo.gae_lambda = 1.0
+    if args.opponent_slots:
+        cfg.model.opponent_slot_encoding = True
+    if args.pressure_opponents:
+        cfg.ppo.pressure_opponents = True
+    cfg.ppo.anchor_opponent = args.anchor_opponent
+    if args.seed is not None:
+        cfg.ppo.seed = args.seed
     if args.run_dir:
         cfg.ppo.run_dir = args.run_dir
     if args.iterations > 0:
@@ -61,10 +89,23 @@ def main() -> None:
     )
     print(
         f"Initialized preset={cfg.preset} params={trainer.model.count_parameters():,} "
-        f"device={trainer.device} bf16={trainer.use_bf16} run_dir={trainer.run_dir}",
+        f"device={trainer.device} bf16={trainer.use_bf16} gamma={cfg.ppo.gamma} "
+        f"gae_lambda={cfg.ppo.gae_lambda} run_dir={trainer.run_dir}",
         flush=True,
     )
-    summary = trainer.train(resume=args.resume or None)
+    if args.init:
+        if trainer.metrics_path.exists() or (trainer.ckpt_dir / "latest.pt").exists():
+            ap.error("--init requires a new run directory")
+        initial_model, _ = load_checkpoint(args.init, device="cpu")
+        new_slot_encoding = cfg.model.opponent_slot_encoding and not initial_model.cfg.opponent_slot_encoding
+        incompatible = trainer.model.load_state_dict(initial_model.state_dict(), strict=not new_slot_encoding)
+        if new_slot_encoding and (incompatible.missing_keys != ["opp_board_pos"] or incompatible.unexpected_keys):
+            raise RuntimeError("Unexpected architecture difference during opponent-slot initialization")
+        del initial_model
+    summary = trainer.train(
+        resume=None if args.init else args.resume or None,
+        max_steps=args.max_steps,
+    )
     if args.export_onnx:
         onnx_path = trainer.model.export_onnx(args.export_onnx)
         summary["onnx_path"] = str(onnx_path)

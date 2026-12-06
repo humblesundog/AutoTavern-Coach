@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import math
 import time
@@ -22,6 +23,7 @@ from training.eval.arena import evaluate_vs_bots
 from training.models.checkpoint import load_checkpoint, save_checkpoint
 from training.models.entity_transformer import EntityTransformer
 from training.rl.league import OpponentLibraryAdapter, PFSPPool
+from training.rl.pressure import pressure_action
 from training.rl.rollout_buffer import AsyncSlotRolloutBuffer, FlatBatch
 
 
@@ -83,7 +85,13 @@ class PPOTrainer:
 
         # Optional KL anchor reference policy for stage-to-stage continual training
         self.anchor_model: EntityTransformer | None = None
+        self._anchor_digest: str | None = None
         if kl_anchor_ckpt and cfg.ppo.kl_anchor_coef > 0:
+            digest = hashlib.sha256()
+            with Path(kl_anchor_ckpt).open("rb") as anchor_file:
+                for block in iter(lambda: anchor_file.read(1 << 20), b""):
+                    digest.update(block)
+            self._anchor_digest = digest.hexdigest()
             self.anchor_model, _ = load_checkpoint(kl_anchor_ckpt, device=self.device, strict_contract=True)
             self.anchor_model.eval()
             for p in self.anchor_model.parameters():
@@ -91,16 +99,8 @@ class PPOTrainer:
 
         # Build BatchEnv: controlled seats play learner + PFSP pool; remaining seats run Rust bots.
         controlled = tuple(range(cfg.ppo.controlled_seats))
-        self.env = BatchEnv(
-            n_games=cfg.ppo.n_games,
-            seed=cfg.ppo.seed,
-            controlled=controlled,
-            config={
-                "turn_action_caps": list(cfg.ppo.turn_action_caps),
-                "freeze_presses_per_turn": cfg.ppo.freeze_presses_per_turn,
-            },
-            threads=cfg.ppo.threads,
-        )
+        self.controlled = controlled
+        self.env = self._new_env(cfg.ppo.seed)
 
         # Seat masks across flattened slots: slot i belongs to seat (i % k)
         k = len(controlled)
@@ -111,13 +111,22 @@ class PPOTrainer:
         else:
             self.learner_slot_mask = np.ones(self.env.n_slots, dtype=bool)
         self.opp_slot_mask = ~self.learner_slot_mask
+        self.anchor_slot_mask = self.opp_slot_mask & (seat_ids == cfg.ppo.learner_seats)
+        if cfg.ppo.anchor_opponent and (
+            self.anchor_model is None or not cfg.ppo.pressure_opponents
+            or not self.anchor_slot_mask.any() or cfg.ppo.controlled_seats - cfg.ppo.learner_seats < 2
+        ):
+            raise ValueError("Anchor-opponent mode requires a frozen model and at least two controlled opponent seats")
 
         self.league = PFSPPool(
             max_size=cfg.ppo.max_pool_size,
             pfsp_power=cfg.ppo.pfsp_power,
             seed=cfg.ppo.seed + 17,
         )
-        self.opp_library = OpponentLibraryAdapter(cfg.ppo.opponent_library_path or None)
+        self.opp_library = OpponentLibraryAdapter(
+            cfg.ppo.opponent_library_path or None, require_combat_observation=True,
+            patch_version=taverngym.game_version(),
+        )
         self.buffer = AsyncSlotRolloutBuffer(
             n_slots=self.env.n_slots,
             gamma=cfg.ppo.gamma,
@@ -134,6 +143,19 @@ class PPOTrainer:
         self._slot_moves = np.zeros(self.env.n_slots, dtype=np.int32)
         self._slot_prev_move: list[tuple[int, int] | None] = [None] * self.env.n_slots
 
+    def _new_env(self, seed: int) -> BatchEnv:
+        ppo = self.cfg.ppo
+        return BatchEnv(
+            n_games=ppo.n_games,
+            seed=seed,
+            controlled=self.controlled,
+            config={
+                "turn_action_caps": list(ppo.turn_action_caps),
+                "freeze_presses_per_turn": ppo.freeze_presses_per_turn,
+            },
+            threads=ppo.threads,
+        )
+
     def request_stop(self) -> None:
         self._stop_requested = True
 
@@ -144,7 +166,21 @@ class PPOTrainer:
         target = self.ckpt_dir / "latest.pt" if str(resume_path) == "auto" else Path(resume_path)
         if not target.is_file():
             return False
-        loaded_model, payload = load_checkpoint(target, device=self.device, strict_contract=True)
+        loaded_model, payload = load_checkpoint(target, device="cpu", strict_contract=True)
+        saved_ppo = (payload.get("train_config") or {}).get("ppo", {})
+        extra = payload.get("extra") or {}
+        league_state = extra.get("league")
+        if bool(saved_ppo.get("complete_episode_batches")) != self.cfg.ppo.complete_episode_batches:
+            raise RuntimeError("Checkpoint sampling mode differs; use the original recipe or --init")
+        if self.cfg.ppo.complete_episode_batches:
+            if league_state is None:
+                raise RuntimeError("Complete-episode resume requires saved opponents; use --init for weights only")
+            runtime_keys = {"run_dir", "eval_interval", "eval_games", "save_interval"}
+            for key, value in self.cfg.to_dict()["ppo"].items():
+                if key not in runtime_keys and saved_ppo.get(key, False) != value:
+                    raise RuntimeError(f"Recovery checkpoint uses a different {key}; use its original recipe")
+            if extra.get("anchor_digest") != self._anchor_digest:
+                raise RuntimeError("Recovery requires the original KL anchor checkpoint")
         self.model.load_state_dict(loaded_model.state_dict(), strict=True)
         if payload.get("optimizer_state"):
             self.optimizer.load_state_dict(payload["optimizer_state"])
@@ -153,8 +189,10 @@ class PPOTrainer:
         metrics = payload.get("metrics") or {}
         self.best_avg_place = float(metrics.get("best_avg_place", 9.0))
         self.best_eval_place = float(metrics.get("best_eval_place", metrics.get("bc_avg_place") or 9.0))
-        # Seed league pool with resumed weights so self-play immediately faces strong opponents
-        self.league.add_snapshot(self.model, self.iteration)
+        if league_state is not None:
+            self.league.load_state_dict(league_state)
+        else:
+            self.league.add_snapshot(self.model, self.iteration)
         return True
 
     def _cosine_lr(self, it: int) -> float:
@@ -167,18 +205,34 @@ class PPOTrainer:
     def _collect_rollout(self) -> tuple[FlatBatch | None, dict[str, Any]]:
         self.model.eval()
         self.buffer.reset_batch()
-        opp_model, opp_id = self.league.sample_opponent(self.model, self.device)
+        if self.cfg.ppo.pressure_opponents:
+            opp_model = self.anchor_model
+            opp_id = "fixed_anchor_and_pressure" if self.cfg.ppo.anchor_opponent else "pressure_tempo_economy"
+        else:
+            opp_model, opp_id = self.league.sample_opponent(self.model, self.device)
         opp_placements: list[int] = []
         n_learner_acts = 0
         n_freeze_move = 0
         n_loop_penalized = 0
         loop_pen = float(self.cfg.ppo.loop_penalty)
         t0 = time.perf_counter()
+        complete = self.cfg.ppo.complete_episode_batches
+        remaining = np.ones(self.env.n_slots, dtype=bool)
+        rollout_seed = None
+        if complete:
+            seeds = np.random.SeedSequence([self.cfg.ppo.seed, self.iteration]).generate_state(2)
+            rollout_seed = int(seeds[0])
+            self.env = self._new_env(rollout_seed)
+            torch.manual_seed(int(seeds[1]))
+            self._slot_freezes.fill(0)
+            self._slot_moves.fill(0)
+            self._slot_prev_move[:] = [None] * self.env.n_slots
 
         obs = self.env.observe()
         for _ in range(self.cfg.ppo.rollout_steps):
-            ready = obs["ready"]
-            actions = np.zeros(self.env.n_slots, dtype=np.int64)
+            ready = obs["ready"] & remaining
+            # Reopened games still need legal actions until the last original game finishes.
+            actions = obs["action_mask"].argmax(axis=1)
             loop_penalties = np.zeros(self.env.n_slots, dtype=np.float32)
 
             # 1) Learner slots
@@ -229,6 +283,18 @@ class PPOTrainer:
 
             # 2) PFSP opponent slots (historical snapshot policy)
             o_idx = np.flatnonzero(ready & self.opp_slot_mask)
+            if o_idx.size > 0 and self.cfg.ppo.pressure_opponents:
+                games = {}
+                active_anchors = self.anchor_slot_mask[o_idx] if self.cfg.ppo.anchor_opponent else np.zeros_like(o_idx, dtype=bool)
+                for slot in o_idx[~active_anchors]:
+                    game_index, seat = self.env.slot(int(slot))
+                    if game_index not in games:
+                        games[game_index] = self.env.game(game_index)
+                    profile = "tempo" if (self.cfg.ppo.anchor_opponent or seat % 2) else "economy"
+                    actions[slot] = pressure_action(
+                        games[game_index], seat, obs["action_mask"][slot], self.layout, profile
+                    )
+                o_idx = o_idx[active_anchors]
             if o_idx.size > 0:
                 f_t = torch.from_numpy(obs["features"][o_idx]).to(self.device)
                 c_t = torch.from_numpy(obs["cards"][o_idx]).to(self.device)
@@ -240,7 +306,13 @@ class PPOTrainer:
             rewards, dones, info = self.env.step(actions)
             adj_rewards = rewards.astype(np.float32, copy=True)
             adj_rewards[self.learner_slot_mask] += loop_penalties[self.learner_slot_mask]
-            self.buffer.apply_outcomes(self.learner_slot_mask, adj_rewards, dones, info["placement"])
+            self.buffer.apply_outcomes(
+                self.learner_slot_mask & remaining,
+                adj_rewards,
+                dones,
+                info["placement"],
+                require_placement=complete,
+            )
             for s_done in np.flatnonzero(dones):
                 sd = int(s_done)
                 self._slot_freezes[sd] = 0
@@ -248,13 +320,22 @@ class PPOTrainer:
                 self._slot_prev_move[sd] = None
 
             # Track opponent placements for PFSP winrate update
-            o_done = np.flatnonzero(dones & self.opp_slot_mask)
+            o_done = np.flatnonzero(dones & self.opp_slot_mask & remaining)
             for s in o_done:
                 pl = int(info["placement"][s])
                 if 1 <= pl <= 8:
                     opp_placements.append(pl)
 
+            if complete:
+                remaining &= ~dones
+                if not remaining.any():
+                    break
             obs = self.env.observe()
+
+        if complete and remaining.any():
+            raise RuntimeError("Complete-episode batch reached its step limit before all games ended")
+        if complete and self.buffer.orphan_terminals:
+            raise RuntimeError("Complete-episode batch lost terminal attribution")
 
         # Bootstrap remaining open learner trajectories with final V(s)
         bootstrap: dict[int, float] = {}
@@ -273,7 +354,7 @@ class PPOTrainer:
         l_places = self.buffer.completed_placements
         l_avg = float(np.mean(l_places)) if l_places else 0.0
         o_avg = float(np.mean(opp_placements)) if opp_placements else 4.5
-        if l_places and opp_placements:
+        if l_places and opp_placements and not self.cfg.ppo.pressure_opponents:
             self.league.record_result(opp_id, l_avg, o_avg)
 
         stats = {
@@ -287,6 +368,9 @@ class PPOTrainer:
             "freeze_move_frac": round(n_freeze_move / max(1, n_learner_acts), 4),
             "loop_frac": round(n_loop_penalized / max(1, n_learner_acts), 4),
             "opponent_id": opp_id,
+            "rollout_seed": rollout_seed,
+            "orphan_terminals": self.buffer.orphan_terminals,
+            "truncated_episodes": self.buffer.truncated_episodes,
         }
         return batch, stats
 
@@ -298,7 +382,6 @@ class PPOTrainer:
 
         pg_losses, vf_losses, pl_losses, entropies, approx_kls, anchor_kls = [], [], [], [], [], []
         self.optimizer.zero_grad(set_to_none=True)
-        micro_step = 0
         target_kl = self.cfg.ppo.target_kl
         kl_stop = False
 
@@ -356,9 +439,10 @@ class PPOTrainer:
                     loss = loss + self.cfg.ppo.kl_anchor_coef * kl
                     akl_val = float(kl.item())
 
-                (loss / accum).backward()
-                micro_step += 1
-                stepped = micro_step % accum == 0 or (start + mb >= n)
+                group_start = start // (mb * accum) * (mb * accum)
+                group_end = min(group_start + mb * accum, n)
+                (loss * (len(idx) / (group_end - group_start))).backward()
+                stepped = start + len(idx) == group_end
                 if stepped:
                     torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.cfg.ppo.max_grad_norm)
                     self.optimizer.step()
@@ -390,7 +474,12 @@ class PPOTrainer:
             "anchor_kl": round(float(np.mean(anchor_kls)), 5),
         }
 
-    def train(self, max_iterations: int | None = None, resume: str | Path | None = "auto") -> dict[str, Any]:
+    def train(
+        self,
+        max_iterations: int | None = None,
+        resume: str | Path | None = "auto",
+        max_steps: int | None = None,
+    ) -> dict[str, Any]:
         """Run PPO + PFSP training loop with automatic checkpointing and metrics logging."""
         self.resume_if_available(resume)
         target_iters = max_iterations or self.cfg.ppo.total_iterations
@@ -398,7 +487,11 @@ class PPOTrainer:
             self.league.add_snapshot(self.model, self.iteration)
 
         last_record: dict[str, Any] = {}
-        while self.iteration < target_iters and not self._stop_requested:
+        while (
+            self.iteration < target_iters
+            and (max_steps is None or self.total_steps < max_steps)
+            and not self._stop_requested
+        ):
             self.iteration += 1
             lr = self._cosine_lr(self.iteration)
             for pg in self.optimizer.param_groups:
@@ -406,6 +499,8 @@ class PPOTrainer:
 
             batch, roll_stats = self._collect_rollout()
             if batch is None or batch.actions.shape[0] == 0:
+                if self.cfg.ppo.complete_episode_batches:
+                    raise RuntimeError(f"No valid learner samples in a full cohort: {roll_stats}")
                 continue
 
             self.total_steps += int(batch.actions.shape[0])
@@ -413,7 +508,7 @@ class PPOTrainer:
             upd_stats = self._ppo_update(batch)
             upd_s = round(time.perf_counter() - t_upd, 3)
 
-            if self.iteration % self.cfg.ppo.snapshot_interval == 0:
+            if self.iteration % self.cfg.ppo.snapshot_interval == 0 and not self.cfg.ppo.pressure_opponents:
                 self.league.add_snapshot(self.model, self.iteration)
 
             record = {
@@ -436,7 +531,7 @@ class PPOTrainer:
                 ev = evaluate_vs_bots(
                     self.model,
                     n_games=self.cfg.ppo.eval_games,
-                    seed=900_000 + self.iteration,
+                    seed=900_000,
                     threads=self.cfg.ppo.threads,
                     deterministic=True,
                 )
@@ -457,7 +552,8 @@ class PPOTrainer:
                     )
             record.setdefault("best_eval_place", round(self.best_eval_place, 3))
 
-            if self.iteration % self.cfg.ppo.save_interval == 0 or self.iteration == target_iters:
+            hit_step_budget = max_steps is not None and self.total_steps >= max_steps
+            if self.iteration % self.cfg.ppo.save_interval == 0 or self.iteration == target_iters or hit_step_budget:
                 save_checkpoint(
                     self.ckpt_dir / "latest.pt",
                     self.model,
@@ -466,6 +562,8 @@ class PPOTrainer:
                     total_steps=self.total_steps,
                     train_cfg=self.cfg,
                     metrics=record,
+                    extra={"league": self.league.state_dict(), "anchor_digest": self._anchor_digest}
+                    if self.cfg.ppo.complete_episode_batches else None,
                 )
                 save_checkpoint(
                     self.ckpt_dir / f"iter_{self.iteration:05d}.pt",
