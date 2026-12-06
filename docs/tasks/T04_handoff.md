@@ -1,0 +1,75 @@
+# T04 跨代理交接单
+
+**状态（2026-12-07）**：用户已暂停训练与长评测。本次只修订方案与交接。恢复后先执行 T04-A 与 T04-B 的冒烟测试，再按 [训练优先方案](T04_training_recovery.md#训练优先方案) 继续。读取本文件、根目录 `AGENTS.md` 与当前工作区即可接手。
+
+## 接手顺序
+
+| 任务 | 默认执行与复核 | 实际输入与交付 | 依赖 |
+| --- | --- | --- | --- |
+| **T04-A 基线与机制** | Codex 执行，Gemini 复核 | 校验引擎与基线标识。跑训练管线、实战日志和录像回归。复现异常后给出可验收用例。 | 无 |
+| **T04-B 训练与对手实验** | Gemini 执行，Codex 复核 | 用下列等预算命令生成两组检查点。交付启动命令、配置、模型位置、实际决策数、结果完整率和退出原因。 | 冒烟可并行，长跑等待 T04-A |
+| **T04-C 独立评测** | Codex 执行，Gemini 复核 | 冻结评测种子及模型哈希，用隔离初筛和最终确认比较。保留每组配对报告和更换配方的理由。 | T04-B 检查点 |
+| **T04-D 真人验收** | 双方配合，独立交叉复核 | 用小样本录像和真人同状态复盘分别核验规则、策略和站位。玩家手动操作。 | 真人验收等待 T04-C，录像抽样可并行 |
+
+负责人是建议分工，可由任一代理接替。每个工作项同时只由一方写入。修改 `training/scripts/` 时按工作项分配文件，避免训练和评测同时改同一入口。不同工作区使用各自分支或工作树。交接前先检查 `git status`；当前 `feat/t04-train-recovery` 含既有未提交改动，基准提交 `c7296b3` 不能重现全部现有修改。若换独立工作区，先把相关实现保存为明确的提交或逐项审查补丁，并在交接条目记录版本。严禁把未审查的全部改动、权重、凭据或日志打包提交。
+
+## 从仓库根目录验证
+
+使用已安装 TavernGym 和项目依赖的 Python 解释器。新环境按仓库 [开发说明](../../README.md) 安装 `pip install -e ".[test]"`，并安装 `requirements-coach.txt` 里的教练依赖。GPU 长跑前验证 `torch.cuda.is_available()`。仓库相对路径适用于本地检出，训练输出根目录由执行者选择容量充足的磁盘。Windows 可使用 D 盘，但不依赖固定盘符。
+
+```powershell
+$py = if ($env:AUTOTAVERN_PYTHON) { $env:AUTOTAVERN_PYTHON } else { '.venv/Scripts/python.exe' }
+git status --short --branch
+git rev-parse HEAD
+& $py -c "import taverngym, torch; print(taverngym.game_version()); print(taverngym.build_info()['source_hash']); print(torch.cuda.is_available())"
+& $py -X utf8 -m pytest tests/test_training_pipeline.py tests/test_powerlog_real_client.py tests/test_training_recovery.py tests/test_video_decisions.py -q
+```
+
+当前已见引擎标识为 `37.2.0.258741` / `f9e91c13bd4f6d35`。冻结基线存放在 `runs/s15_37_2_18m/checkpoints/iter_00480.pt`，SHA-256 为 `0e8bcce31f70933465d8ccb30c809c6e1b654c335de7152e49c33ddf5afdac21`。`runs/` 是本地运行目录，独立检出需从经授权的共享存储取得同一文件并验证哈希。某台机器缺少检查点时单独记待同步，仍可继续测试与冒烟。API 密钥、个人 Power.log 和本机绝对路径留在本机。
+
+## 恢复后执行的首轮对照
+
+以下命令示例为 PowerShell，先设置本机 `AUTOTAVERN_RUNS` 到空间充足的训练目录。第一轮用种子 `1041`，有希望的结果用 `1042` 独立复跑。开发评测与最终验收都用未参加训练的种子。除对手配置外，两臂保持起点、近端策略优化配方、KL 约束和预算一致。下面的命令只在恢复任务后执行，先运行冒烟代码块，并核查完整名次、实际对手和检查点。
+
+```powershell
+$baseline = 'runs/s15_37_2_18m/checkpoints/iter_00480.pt'
+$runRoot = $env:AUTOTAVERN_RUNS
+if (-not $runRoot) { throw 'Set AUTOTAVERN_RUNS to the local training output directory' }
+$shared = @('--preset','rtx4060_recovery','--device','cuda','--seed','1041','--init',$baseline,'--kl-anchor',$baseline,'--kl-coef','0.1')
+& $py -X utf8 -m training.scripts.train @shared --max-steps 4096 --run-dir (Join-Path $runRoot 't04-smoke-pfsp-s1041')
+& $py -X utf8 -m training.scripts.train @shared --max-steps 4096 --run-dir (Join-Path $runRoot 't04-smoke-pressure-s1041') --pressure-opponents
+```
+
+冒烟和 T04-A 通过后，从同一冻结检查点新建正式对照。根据冒烟时每轮有效学习决策数，先给两臂确定同一个足以覆盖计划档位的 `AUTOTAVERN_T04_ITERATIONS`。迭代上限也会结束训练，并影响学习率（Learning Rate，LR）的日程。记录这个参数，后续在同一实验中保持固定。
+
+```powershell
+$iterations = [int]$env:AUTOTAVERN_T04_ITERATIONS
+if ($iterations -lt 1) { throw 'Set the common iteration limit after the smoke runs' }
+& $py -X utf8 -m training.scripts.train @shared --iterations $iterations --max-steps 500000 --run-dir (Join-Path $runRoot 't04-pfsp-s1041')
+& $py -X utf8 -m training.scripts.train @shared --iterations $iterations --max-steps 500000 --run-dir (Join-Path $runRoot 't04-pressure-s1041') --pressure-opponents
+```
+
+续跑使用同一个 `--run-dir`、同一配方及 `--resume auto`，移除 `--init`。`--max-steps` 是累计学习决策的目标，训练在完整批次边界停，两臂实际步数可以略超预算，必须各自报告。不能跨臂复用目录或检查点。若训练中断，先核查实际进程、检查点和指标文件，再决定是否续跑。
+
+开发评测的两个示例分别给常规和混合压力考场。`--games 32` 在配对报告里对应 32 个种子对、64 局换座。最终确认改用 `--games 128` 和独立种子序列。CLI 内还会为配对考场把输入种子加 50,000，登记实际报告里的种子，开发和最终序列分开保存。按相同规则评估两臂，并额外直接配对实验组与对照组。正式实战验收前至少复核一次有显著差异的关键决策。
+
+```powershell
+$candidate = Join-Path $runRoot 't04-pressure-s1041/checkpoints/latest.pt'
+$control = Join-Path $runRoot 't04-pfsp-s1041/checkpoints/latest.pt'
+& $py -X utf8 -m training.scripts.evaluate --ckpt $candidate --baseline $baseline --coach-recruit-mask --games 32 --seed 946100 | Tee-Object -FilePath (Join-Path $runRoot 't04-pressure-vs-original-standard.json')
+& $py -X utf8 -m training.scripts.evaluate --ckpt $candidate --baseline $baseline --coach-recruit-mask --paired-pressure --games 32 --seed 946400 | Tee-Object -FilePath (Join-Path $runRoot 't04-pressure-vs-original-mixed.json')
+& $py -X utf8 -m training.scripts.evaluate --ckpt $candidate --baseline $control --coach-recruit-mask --paired-pressure --games 32 --seed 946400 | Tee-Object -FilePath (Join-Path $runRoot 't04-pressure-vs-pfsp-mixed.json')
+```
+
+## 当前已知证据
+
+- 原始、标准续训与完整回报约 10 万步的对照均有结果，续训未建立稳定提升。旧模型仍为冻结基线。
+- 对手库修复了将陈旧阵容写成新回合的问题。重解析后的 56 条无分段阵容可用于流水线验证。经过证实的高分段对手统计仍待收集。
+- 郭枫荷和瓦莉拉的现有录像标注保留在本目录，局面不完整的行只作留出诊断。录像辅助和 DeepSeek 复核独立于主训练。
+- `training/scripts/timewarp_visit.py` 已有实现草稿，暂停前的最终版本未做完整验证。接手者先核查整次访问、续购和留出种子，再把结果用于实验决策。
+
+## 每次完成工作项后追加的字段
+
+在本节下追加一条 `工作项 / 状态 / 执行方 / 复核方 / Git 提交或补丁 / 引擎哈希 / 基线与候选哈希 / 命令 / 实际训练与评测种子 / 测试结果 / 指标文件的相对路径或存储标识 / 可恢复检查点 / 下一项或阻塞`。状态用 `待接手`、`进行中`、`待复核`、`通过`、`暂停`。报告需要区分已执行、未验证和推断。改动不能用聊天中的一句“已完成”替代可复验的记录。
+
+- **T04-PLAN / 待复核 / Codex**。已修订训练优先方案并建立仓库入口。T04-A 到 T04-D 在用户恢复训练后启动。

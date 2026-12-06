@@ -16,11 +16,16 @@ This repository extends `MCG-NJU/AutoTavern` (`TavernGym` + `TavernBench`) into 
    - Frontend UI changes: `cd frontend && npm run build`
 
 ## 2. Module Ownership (Conflict-Free Parallelism)
+- These are default reviewers and areas of responsibility. Either agent can take over a work item using the current repository handoff.
 - **Core RL & Backend (`Antigravity` primary)**:
   - `training/config.py`, `training/data/`, `training/models/`, `training/rl/`, `training/coach/`, `backend/`
 - **Frontend UI, Eval, Colab & Extended Tests (`OpenAI Codex` primary)**:
   - `frontend/`, `training/eval/`, `colab/`, `tests/test_eval.py`, `docs/tasks/`
 - Shared interface contract is frozen in `docs/api_contract.md`. If an endpoint changes, update `docs/api_contract.md` in the same PR.
+
+## Shared Training Handoff
+
+Start 37.2 work from [the T04 handoff](docs/tasks/T04_handoff.md). Check the current Git changes and work item status before editing shared files. Record runnable commands, tested revisions, seed schedules, checkpoint digests, artifact locations, and the next work item in the handoff. Use repository-relative paths or a named artifact location so another agent can pick up the work from a separate checkout. Respect the user's paused status for training and long evaluations.
 
 ## 3. Model & Hardware Presets
 - Primary training architecture: **18M Entity Transformer** (`d_model=384, n_layers=8, n_heads=8, d_ff=1280`).

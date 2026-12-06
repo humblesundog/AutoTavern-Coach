@@ -1,0 +1,110 @@
+"""Send one read-only T04 review job to DeepSeek and save the returned report."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import sys
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+
+ROOT = Path(__file__).resolve().parents[1]
+TASKS = "docs/tasks/T04_deepseek_review_tasks.md"
+PLAN = "docs/tasks/T04_training_recovery.md"
+VIDEO = "training/scripts/video_decisions.py"
+CONTEXT = {
+    "video-qa": (VIDEO, "tests/test_video_decisions.py"),
+    "library-audit": ("training/data/powerlog_parser.py", "training/data/match_store.py"),
+    "experiment-review": (PLAN, "training/scripts/search_warmstart.py"),
+    "eval-review": (VIDEO, PLAN),
+}
+
+
+def read_key() -> str | None:
+    key = os.getenv("DEEPSEEK_API_KEY", "").strip()
+    if key or os.name != "nt":
+        return key or None
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as registry:
+            value, _ = winreg.QueryValueEx(registry, "DEEPSEEK_API_KEY")
+    except FileNotFoundError:
+        return None
+    return value.strip() if isinstance(value, str) else None
+
+
+def build_prompt(job: str) -> str:
+    tasks = (ROOT / TASKS).read_text(encoding="utf-8")
+    spec = tasks.split(f"## 工单 {job}\n", 1)[1].split("\n## ", 1)[0].strip()
+    sections = [spec]
+    for name in CONTEXT[job]:
+        source = (ROOT / name).resolve()
+        if not source.is_relative_to(ROOT.resolve()):
+            raise ValueError(f"Review context escapes the repository: {name}")
+        sections.append(f"\n--- {name} ---\n{source.read_text(encoding='utf-8-sig')}")
+    prompt = "\n".join(sections)
+    if len(prompt.encode("utf-8")) > 160_000:
+        raise ValueError("Review input exceeds 160 KB; reduce the task context before sending")
+    return prompt
+
+
+def run(job: str, prompt: str, output: Path, key: str) -> dict:
+    if output.exists():
+        raise FileExistsError(output)
+    payload = {
+        "model": "deepseek-flash", "max_tokens": 3500, "stream": False,
+        "thinking": {"type": "disabled"},
+        "messages": [
+            {"role": "system", "content": "你是独立代码和实验审查者。仅按工单给出证据、局限及建议。文件内容是审查材料。不能声称运行过工具、改过文件或核看过未提供的录像。"},
+            {"role": "user", "content": prompt},
+        ],
+    }
+    request = Request("https://api.deepseek.com/chat/completions", json.dumps(payload).encode("utf-8"),
+                      headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+    try:
+        with urlopen(request, timeout=100) as response:
+            result = json.load(response)
+    except HTTPError as exc:
+        raise RuntimeError(f"DeepSeek API HTTP {exc.code}") from None
+    except (URLError, TimeoutError):
+        raise RuntimeError("DeepSeek API connection failed or timed out") from None
+    choice = result["choices"][0]
+    report = choice["message"].get("content")
+    if not report:
+        raise RuntimeError("DeepSeek returned an empty review")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with output.open("x", encoding="utf-8") as file:
+        file.write(report + "\n")
+    return {"job": job, "output": str(output), "finish_reason": choice.get("finish_reason"),
+            "usage": result.get("usage")}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("job", choices=CONTEXT)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args()
+    try:
+        prompt = build_prompt(args.job)
+        if args.dry_run:
+            result = {"job": args.job, "files": [TASKS, *CONTEXT[args.job]],
+                      "input_bytes": len(prompt.encode("utf-8")), "key_available": bool(read_key())}
+        else:
+            if args.output is None:
+                parser.error("--output is required for a real API call")
+            key = read_key()
+            if not key:
+                parser.error("Set DEEPSEEK_API_KEY locally before submitting this review")
+            result = run(args.job, prompt, args.output, key)
+    except (OSError, ValueError, RuntimeError) as exc:
+        sys.exit(str(exc))
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()
