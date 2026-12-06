@@ -113,9 +113,27 @@ def _matches_submission(rec: dict, action: int, sub_option: int, target: int) ->
     )
 
 
+_VERIFY_TRANSITION_KINDS = frozenset({
+    "buy", "sell", "upgrade", "refresh", "freeze", "play", "magnetize", "hero_power", "activate",
+})
+
+
+def _rec_uses_locked_hand(action: int, data: dict, slots: dict, layout: ObsLayout) -> bool:
+    hand_slot = None
+    if layout.a_play <= action < layout.a_play + layout.n_hand * layout.n_pos:
+        hand_slot = (action - layout.a_play) // layout.n_pos
+    elif layout.a_magnetize <= action < layout.a_magnetize + layout.n_hand * layout.n_board:
+        hand_slot = (action - layout.a_magnetize) // layout.n_board
+    if hand_slot is None or hand_slot >= len(slots.get("hand", [])):
+        return False
+    raw_idx = slots["hand"][hand_slot]
+    return bool(data["hand"][raw_idx].get("unplayable"))
+
+
 def audit_replay(
     path: Path, model: Path | None = None, *, max_requests: int | None = None,
     full_analysis: bool = False, no_positioning: bool = False, compare_player: bool = False,
+    verify_transitions: bool = False,
 ) -> dict:
     parser = PowerLogParser()
     advisor = CoachAdvisor(model)
@@ -128,6 +146,10 @@ def audit_replay(
     action_context = None
     choice_context = None
     choice_submission = None
+    pending_transition: dict | None = None
+    transition_stats: Counter = Counter()
+    transition_field_matches: Counter = Counter()
+    transition_mismatches: list[dict] = []
     layout = ObsLayout.from_engine()
     submitted: dict[str, Counter] = {}
     misses: list[dict] = []
@@ -159,7 +181,7 @@ def audit_replay(
                 choice_submission = None
             actual = _SUBMITTED.search(line)
             if actual and action_context is not None:
-                data, slots, allowed, recs = action_context
+                data, slots, allowed, recs, sim_game = action_context
                 kind, action = _submitted_action(actual, data, slots, layout)
                 group = submitted.setdefault(kind, Counter())
                 group["submitted"] += 1
@@ -180,6 +202,29 @@ def audit_replay(
                             for sub, (_, targets) in compound[1].values()
                         ))
                     group["confirmed"] += confirmed
+                    if verify_transitions and confirmed and sim_game is not None and kind in _VERIFY_TRANSITION_KINDS:
+                        if sim_game.legal_mask(0)[action]:
+                            try:
+                                stepped = sim_game.copy()
+                                stepped.step(0, action)
+                                me_after = json.loads(stepped.view(0))["me"]
+                                pending_transition = {
+                                    "match": last_request[0] if last_request is not None else None,
+                                    "line": line_number,
+                                    "turn": data["turn"],
+                                    "kind": kind,
+                                    "action": action,
+                                    "expected": {
+                                        "gold": int(me_after["gold"]),
+                                        "tier": int(me_after["tier"]),
+                                        "hand_count": len(me_after["hand"]),
+                                        "board_count": len(me_after["board"]),
+                                        "locked_hand_count": sum(1 for c in me_after["hand"] if c.get("locked", 0) != 0),
+                                        "chronum": int(me_after.get("chronum_balance", 0)),
+                                    },
+                                }
+                            except RuntimeError:
+                                transition_stats["sim_step_errors"] += 1
                     if compare_player and confirmed and kind != "move":
                         agreement = comparisons.setdefault(kind, Counter())
                         agreement["confirmed_player_actions"] += 1
@@ -206,6 +251,40 @@ def audit_replay(
             if snapshot is None:
                 continue
             request_type = key[2]
+            if verify_transitions and pending_transition is not None:
+                same_match = pending_transition.get("match") == key[0]
+                if same_match and request_type == "actions" and snapshot.turn == pending_transition["turn"]:
+                    actual_state = {
+                        "gold": int(snapshot.gold),
+                        "tier": int(snapshot.tier),
+                        "hand_count": len(snapshot.hand),
+                        "board_count": len(snapshot.board),
+                        "locked_hand_count": sum(1 for c in snapshot.hand if c.unplayable),
+                        "chronum": int(snapshot.chronum),
+                    }
+                    expected = pending_transition["expected"]
+                    transition_stats["checked"] += 1
+                    diffs = {}
+                    for field, exp_val in expected.items():
+                        act_val = actual_state[field]
+                        if exp_val == act_val:
+                            transition_field_matches[field] += 1
+                        else:
+                            diffs[field] = {"expected": exp_val, "actual": act_val}
+                    if not diffs:
+                        transition_stats["exact_match"] += 1
+                    else:
+                        transition_stats["mismatched"] += 1
+                        if len(transition_mismatches) < 20:
+                            transition_mismatches.append({
+                                "line": pending_transition["line"],
+                                "turn": pending_transition["turn"],
+                                "kind": pending_transition["kind"],
+                                "diffs": diffs,
+                            })
+                else:
+                    transition_stats["skipped_phase_change"] += 1
+                pending_transition = None
             choice = snapshot.pending_choice
             category = snapshot.phase if request_type == "choice" else "recruit"
             counts["requests"] += 1
@@ -233,7 +312,11 @@ def audit_replay(
                     allowed = {action for action in allowed if mask[action]}
                 elif request_type == "actions":
                     allowed = _confirmed_live_actions(advisor, game, data, json.loads(game.view(0)), slots)
-                    action_context = (data, slots, allowed, analysis["advice"]["recommendations"] if analysis else [])
+                    action_context = (
+                        data, slots, allowed,
+                        analysis["advice"]["recommendations"] if analysis else [],
+                        game if verify_transitions else None,
+                    )
                 else:
                     allowed = set()
                 if request_type == "choice" and choice["count_min"] == choice["count_max"] == 1:
@@ -262,6 +345,14 @@ def audit_replay(
                             counts["with_model_advice"] += 1
                         illegal = sum(rec["action"] not in allowed for rec in recs)
                         counts["outside_confirmed_set"] += illegal
+                        locked_recs = sum(_rec_uses_locked_hand(rec["action"], data, slots, layout) for rec in recs)
+                        counts["locked_hand_recommendations"] += locked_recs
+                        empty_refresh = sum(
+                            rec["action"] == layout.a_refresh and len(data["shop"]) == 0 for rec in recs
+                        )
+                        counts["empty_shop_refresh_recommendations"] += empty_refresh
+                        if data.get("turn") == 1:
+                            counts["turn1_empty_shop_refresh_recommendations"] += empty_refresh
                     if any(op.player_id == snapshot.next_opponent_id and op.observed_turn for op in snapshot.opponents):
                         counts["known_opponent_requests"] += 1
             except (KeyError, IndexError, TypeError, ValueError, RuntimeError) as exc:
@@ -271,10 +362,46 @@ def audit_replay(
             if max_requests is not None and counts["requests"] >= max_requests:
                 break
 
+    gate_l1 = {
+        "evaluated": bool(model is not None and counts.get("requests", 0) > 0),
+        "illegal_recommendations": int(counts.get("outside_confirmed_set", 0)),
+        "locked_hand_recommendations": int(counts.get("locked_hand_recommendations", 0)),
+        "empty_shop_refresh_recommendations": int(counts.get("empty_shop_refresh_recommendations", 0)),
+        "turn1_empty_shop_refresh_recommendations": int(counts.get("turn1_empty_shop_refresh_recommendations", 0)),
+        "errors": int(counts.get("errors", 0)),
+    }
+    if gate_l1["evaluated"]:
+        gate_l1["passed"] = (
+            gate_l1["illegal_recommendations"] == 0
+            and gate_l1["locked_hand_recommendations"] == 0
+            and gate_l1["turn1_empty_shop_refresh_recommendations"] == 0
+            and gate_l1["errors"] == 0
+        )
+    else:
+        gate_l1["passed"] = None
+
+    checked = int(transition_stats.get("checked", 0))
+    transition_report = None
+    if verify_transitions:
+        transition_report = {
+            "checked": checked,
+            "exact_match": int(transition_stats.get("exact_match", 0)),
+            "mismatched": int(transition_stats.get("mismatched", 0)),
+            "skipped_phase_change": int(transition_stats.get("skipped_phase_change", 0)),
+            "sim_step_errors": int(transition_stats.get("sim_step_errors", 0)),
+            "field_match_rate": {
+                field: round(transition_field_matches[field] / checked, 4) if checked else None
+                for field in ("gold", "tier", "hand_count", "board_count", "locked_hand_count", "chronum")
+            },
+            "mismatch_samples": transition_mismatches,
+        }
+
     return {
         "engine": taverngym.build_info()["source_hash"],
         "counts": dict(counts),
         "by_phase": {phase: dict(values) for phase, values in phases.items()},
+        "gate_l1": gate_l1,
+        "transition_verification": transition_report,
         "error_samples": errors,
         "submitted_actions": {kind: dict(values) for kind, values in submitted.items()},
         "submitted_choices": {kind: dict(values) for kind, values in submitted_choices.items()},
@@ -290,19 +417,26 @@ def audit_replay(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("log", type=Path)
-    parser.add_argument("--model", type=Path)
+    parser.add_argument("log", type=Path, nargs="?", default=None)
+    parser.add_argument("--log", dest="log_flag", type=Path, default=None, help="Path to Power.log (alias for positional log)")
+    parser.add_argument("--model", "--ckpt", dest="model", type=Path, default=None)
     parser.add_argument("--max-requests", type=int)
     parser.add_argument("--full-analysis", action="store_true")
     parser.add_argument("--no-positioning", action="store_true", help="Time the foreground recommendation path")
     parser.add_argument("--compare-player", action="store_true",
                         help="Measure coach recommendation overlap with the logged player's confirmed recruit actions")
+    parser.add_argument("--verify-transitions", action="store_true",
+                        help="Step confirmed player actions in taverngym and compare post-step state with next log frame")
     args = parser.parse_args()
+    log_path = args.log_flag or args.log
+    if log_path is None:
+        parser.error("Provide a Power.log path either positionally or via --log")
     if args.compare_player and args.model is None:
-        parser.error("--compare-player requires --model")
+        parser.error("--compare-player requires --model/--ckpt")
     report = audit_replay(
-        args.log, args.model, max_requests=args.max_requests,
+        log_path, args.model, max_requests=args.max_requests,
         full_analysis=args.full_analysis, no_positioning=args.no_positioning, compare_player=args.compare_player,
+        verify_transitions=args.verify_transitions,
     )
     print(json.dumps(report, ensure_ascii=False, indent=2))
 
