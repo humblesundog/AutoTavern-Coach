@@ -28,6 +28,7 @@ export interface CombatOdds {
   avg_dmg_dealt: number
   avg_dmg_taken: number
   lethal_risk_est: number
+  opponent_observed_turn?: number
   sims: number
 }
 
@@ -40,6 +41,7 @@ export interface Recommendation {
   delta_win?: number
   score?: number
   source: string
+  target?: Record<string, any>
 }
 
 export interface AdviceResult {
@@ -48,8 +50,9 @@ export interface AdviceResult {
   first_prob: number | null
   top4_prob: number | null
   state_value: number | null
-  combat_odds: CombatOdds
+  combat_odds: CombatOdds | null
   recommendations: Recommendation[]
+  suppressed_reason_zh?: string
   elapsed_ms: number
 }
 
@@ -58,6 +61,7 @@ export interface PositionResult {
   current_odds: CombatOdds
   best_odds: CombatOdds
   delta_win: number
+  opponent_observed_turn?: number
   best_order: Array<{
     index: number
     eid: number
@@ -81,6 +85,9 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   status: () => req<SystemStatus>('/api/status'),
+  catalogNames: () =>
+    req<Record<string, { name_zh: string; name: string; tier: number; kind: string }>>('/api/catalog/names'),
+  liveLatest: () => req<any>('/api/live/latest'),
   presets: () => req<Record<string, any>>('/api/train/presets'),
   prepareCards: () => req<any>('/api/train/prepare-cards?force=true', { method: 'POST' }),
   trainStart: (preset: string, iterations: number, runName?: string) =>
@@ -130,7 +137,7 @@ export const api = {
     }),
   watchStop: () => req<any>('/api/log/watch/stop', { method: 'POST' }),
   analyzeSnapshot: (snapshot: any) =>
-    req<{ game_view: any; advice: AdviceResult; positioning: PositionResult }>('/api/log/analyze-snapshot', {
+    req<{ game_view: any; advice: AdviceResult; positioning: PositionResult | null }>('/api/log/analyze-snapshot', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(snapshot),
@@ -166,5 +173,18 @@ export const api = {
     ),
   sandboxOptimizePos: (sid: string, sims = 256) =>
     req<PositionResult>(`/api/sandbox/${sid}/optimize-position?sims=${sims}`, { method: 'POST' }),
+  sandboxAutoplay: (sid: string, mode: 'turn' | 'match' = 'turn', max_steps = 80) =>
+    req<{
+      session_id: string
+      is_over: boolean
+      placements: number[] | null
+      steps_taken: Array<{ turn: number; action: number; label_zh: string }>
+      view: any
+      advice: AdviceResult | null
+    }>(`/api/sandbox/${sid}/autoplay`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode, max_steps }),
+    }),
   quizTasks: (limit = 20) => req<any[]>(`/api/quiz/tasks?limit=${limit}`),
 }

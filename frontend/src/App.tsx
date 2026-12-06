@@ -21,6 +21,18 @@ type Tab = 'live' | 'sandbox' | 'data' | 'train'
 
 const pct = (v?: number | null) => (v == null ? '--' : `${(v * 100).toFixed(1)}%`)
 
+function positioningHeading(position: PositionResult) {
+  const observed = position.opponent_observed_turn
+  const context = observed == null ? '站位推演' : `对手第 ${observed} 回合阵容的站位推演`
+  if (!position.improved) return `${context} · 未找到更好的排列`
+  const delta = position.delta_win * 100
+  const damageDelta = position.best_odds.avg_dmg_taken - position.current_odds.avg_dmg_taken
+  if (Math.abs(delta) < 0.05 && damageDelta < -0.005) {
+    return `${context} · 平均承伤减少 ${(-damageDelta).toFixed(2)}`
+  }
+  return `${context} · 模拟胜率 ${delta >= 0 ? '+' : ''}${delta.toFixed(1)} 个百分点`
+}
+
 function ChronumBadge({ chronum = 0, inTimewarp = false }: { chronum?: number; inTimewarp?: boolean }) {
   if (!(chronum > 0 || inTimewarp)) return null
   return (
@@ -30,12 +42,15 @@ function ChronumBadge({ chronum = 0, inTimewarp = false }: { chronum?: number; i
   )
 }
 
-function OddsBar({ odds }: { odds: AdviceResult['combat_odds'] }) {
+function OddsBar({ odds }: { odds: NonNullable<AdviceResult['combat_odds']> }) {
   const w = Math.max(0, Math.min(100, odds.win * 100))
   const t = Math.max(0, Math.min(100, odds.tie * 100))
   const l = Math.max(0, Math.min(100, odds.loss * 100))
   return (
     <div className="space-y-2">
+      {odds.opponent_observed_turn != null && (
+        <div className="text-xs text-neutral-500">依据对手第 {odds.opponent_observed_turn} 回合的阵容</div>
+      )}
       <div className="flex items-center justify-between text-xs font-medium tabular-nums">
         <span className="text-emerald-700">胜 {w.toFixed(1)}%</span>
         <span className="text-neutral-500">平 {t.toFixed(1)}%</span>
@@ -127,7 +142,7 @@ export default function App() {
   const [liveAnalysis, setLiveAnalysis] = useState<{
     game_view: any
     advice: AdviceResult
-    positioning: PositionResult
+    positioning: PositionResult | null
   } | null>(null)
   const [analyzing, setAnalyzing] = useState(false)
 
@@ -136,13 +151,28 @@ export default function App() {
   const [sandboxView, setSandboxView] = useState<any>(null)
   const [sandboxAdvice, setSandboxAdvice] = useState<AdviceResult | null>(null)
   const [sandboxPos, setSandboxPos] = useState<PositionResult | null>(null)
+  const [sandboxTrace, setSandboxTrace] = useState<Array<{ turn: number; action: number; label_zh: string }>>([])
+  const [autoplaying, setAutoplaying] = useState(false)
+  const [catalogNames, setCatalogNames] = useState<
+    Record<string, { name_zh: string; name: string; tier: number; kind: string }>
+  >({})
   const [quizTasks, setQuizTasks] = useState<any[]>([])
   const [activeQuiz, setActiveQuiz] = useState<any>(null)
 
   // Tab 3: Power.log & Opponent Library
   const [oppStats, setOppStats] = useState<any>(null)
-  const [watchPath, setWatchPath] = useState('training/data/sample_power.log')
-  const [mmrInput, setMmrInput] = useState(8500)
+  const [watchPath, setWatchPath] = useState('auto')
+  const [mmrInput, setMmrInput] = useState(0)
+
+  const cardNameZh = useCallback(
+    (cardId?: string, explicitZh?: string) => {
+      if (explicitZh) return explicitZh
+      if (!cardId) return '未知卡牌'
+      const clean = cardId.replace(/_SKIN_[A-Za-z0-9]+$/, '')
+      return catalogNames[cardId]?.name_zh || catalogNames[clean]?.name_zh || catalogNames[cardId]?.name || cardId
+    },
+    [catalogNames],
+  )
 
   // Tab 4: Training Workbench
   const [presets, setPresets] = useState<Record<string, any>>({})
@@ -169,6 +199,7 @@ export default function App() {
         api.checkpoints(),
       ])
       setStatus(st)
+      setWatchPath((cur) => (cur === 'auto' && st.default_log_dirs?.length ? st.default_log_dirs[0] : cur))
       setMatches(ms)
       setOppStats(os)
       setPresets(ps)
@@ -181,6 +212,10 @@ export default function App() {
       notify(`连接后端失败: ${err.message}`)
     }
   }, [notify, selectedMatch])
+
+  useEffect(() => {
+    api.catalogNames().then(setCatalogNames).catch(() => {})
+  }, [])
 
   useEffect(() => {
     refreshCore()
@@ -210,8 +245,16 @@ export default function App() {
           refreshCore()
           notify('训练/冒烟测试完成，已更新 Checkpoint 列表')
         } else if (msg.type === 'live_snapshot') {
-          setTurns((prev) => [...prev.slice(-19), msg.data])
-          setTurnIdx((prev) => prev + 1)
+          setLiveAnalysis(null)
+          setTurns((prev) => {
+            const next = [...prev.slice(-19), msg.data]
+            setTurnIdx(next.length - 1)
+            return next
+          })
+        } else if (msg.type === 'live_advice') {
+          if (msg.data?.analysis) {
+            setLiveAnalysis(msg.data.analysis)
+          }
         }
       } catch {
         // ignore malformed ws frame
@@ -271,6 +314,7 @@ export default function App() {
       setSandboxView(res.view)
       setSandboxAdvice(res.advice)
       setSandboxPos(null)
+      setSandboxTrace([])
     } catch (err: any) {
       notify(`沙盒初始化失败: ${err.message}`)
     }
@@ -283,8 +327,30 @@ export default function App() {
       setSandboxView(res.view)
       setSandboxAdvice(res.advice)
       setSandboxPos(null)
+      setSandboxTrace([])
     } catch (err: any) {
       notify(`操作非法: ${err.message}`)
+    }
+  }
+
+  const autoplaySandbox = async (mode: 'turn' | 'match') => {
+    if (!sandboxSid || autoplaying) return
+    setAutoplaying(true)
+    try {
+      const res = await api.sandboxAutoplay(sandboxSid, mode, mode === 'turn' ? 60 : 350)
+      setSandboxView(res.view)
+      setSandboxAdvice(res.advice)
+      setSandboxPos(null)
+      setSandboxTrace(res.steps_taken || [])
+      if (res.is_over && res.placements?.length) {
+        notify(`沙盒托管整局结束，第 ${res.placements[0]} 名（共执行 ${res.steps_taken?.length || 0} 步）`)
+      } else {
+        notify(`AI 已自动执行 ${res.steps_taken?.length || 0} 步`)
+      }
+    } catch (err: any) {
+      notify(`AI 托管失败: ${err.message}`)
+    } finally {
+      setAutoplaying(false)
     }
   }
 
@@ -306,9 +372,9 @@ export default function App() {
 
   // Compact HUD Overlay Mode for live play (?overlay=1 or toggle)
   if (compactOverlay) {
-    const odds = liveAnalysis?.advice.combat_odds || sandboxAdvice?.combat_odds
-    const recs = liveAnalysis?.advice.recommendations || sandboxAdvice?.recommendations || []
-    const pos = liveAnalysis?.positioning || sandboxPos
+    const odds = liveAnalysis?.advice.combat_odds
+    const recs = liveAnalysis?.advice.recommendations ?? []
+    const pos = liveAnalysis?.positioning
     const lethalRisk = odds?.lethal_risk_est ?? 0
     return (
       <div className="min-h-screen bg-transparent p-2.5">
@@ -330,7 +396,7 @@ export default function App() {
             <OddsBar odds={odds} />
           ) : (
             <div className="rounded-lg border border-neutral-100 bg-neutral-50 px-3 py-2 text-xs text-neutral-500">
-              等待对局快照或沙盒推演数据
+              {liveAnalysis?.advice.suppressed_reason_zh ?? '等待可核验的对局快照'}
             </div>
           )}
 
@@ -352,9 +418,7 @@ export default function App() {
               }
             >
               <div className={pos.improved ? 'font-semibold text-emerald-800' : 'font-medium text-neutral-700'}>
-                {pos.improved
-                  ? `建议调换站位 (+${(pos.delta_win * 100).toFixed(1)}% 胜率)`
-                  : '当前推荐站位顺序'}
+                {positioningHeading(pos)}
               </div>
               <div className="mt-1.5 flex flex-wrap gap-1.5 text-[11px] text-neutral-700">
                 {pos.best_order.map((m, i) => (
@@ -554,7 +618,7 @@ export default function App() {
                     <div className="flex items-center justify-between gap-2 rounded-lg border border-neutral-900/15 bg-neutral-50 px-3 py-2.5 text-xs">
                       <div className="min-w-0">
                         <div className="truncate font-semibold text-neutral-900">
-                          我方 ({currentSnap.hero_card_id || '未知英雄'})
+                          我方（{cardNameZh(currentSnap.hero_card_id, currentSnap.hero_name_zh)}）
                         </div>
                         <div className="mt-0.5 text-[11px] text-neutral-500 tabular-nums">
                           {currentSnap.tier}本 · {currentSnap.gold}金币
@@ -583,7 +647,7 @@ export default function App() {
                       >
                         <div className="min-w-0">
                           <div className="truncate font-medium text-neutral-800">
-                            对手 #{o.player_id}
+                            {o.hero_card_id ? cardNameZh(o.hero_card_id, o.hero_name_zh) : `对手 #${o.player_id}`}
                             {isNext && <span className="ml-1.5 text-[11px] font-semibold text-rose-600">下轮交战</span>}
                           </div>
                           <div className="mt-0.5 text-[11px] text-neutral-500 tabular-nums">
@@ -623,6 +687,8 @@ export default function App() {
                       <CardTile
                         key={m.entity_id}
                         cardId={m.card_id}
+                        nameZh={cardNameZh(m.card_id, m.name_zh)}
+                        name={catalogNames[m.card_id]?.name}
                         atk={m.atk}
                         hp={m.hp}
                         tier={m.tier}
@@ -659,8 +725,8 @@ export default function App() {
                         <CardTile
                           key={m.eid || m.entity_id || idx}
                           cardId={cardId}
-                          nameZh={metadata.name_zh}
-                          name={metadata.name}
+                          nameZh={cardNameZh(cardId, metadata.name_zh)}
+                          name={metadata.name || catalogNames[cardId]?.name}
                           atk={m.atk}
                           hp={m.hp}
                           tier={m.tier}
@@ -685,6 +751,8 @@ export default function App() {
                         <CardTile
                           key={m.entity_id}
                           cardId={m.card_id}
+                          nameZh={cardNameZh(m.card_id, m.name_zh)}
+                          name={catalogNames[m.card_id]?.name}
                           atk={m.atk}
                           hp={m.hp}
                           tier={m.tier}
@@ -705,6 +773,8 @@ export default function App() {
                         <CardTile
                           key={m.entity_id}
                           cardId={m.card_id}
+                          nameZh={cardNameZh(m.card_id, m.name_zh)}
+                          name={catalogNames[m.card_id]?.name}
                           atk={m.atk}
                           hp={m.hp}
                           tier={m.tier}
@@ -771,9 +841,7 @@ export default function App() {
                           liveAnalysis.positioning.improved ? 'text-emerald-800' : 'text-neutral-700'
                         }
                       >
-                        {liveAnalysis.positioning.improved
-                          ? `更优站位 (+${(liveAnalysis.positioning.delta_win * 100).toFixed(1)}% 胜率)`
-                          : '当前站位已接近局部最优'}
+                        {positioningHeading(liveAnalysis.positioning)}
                       </span>
                       <span className="font-mono text-[10px] text-neutral-500 tabular-nums">
                         {liveAnalysis.positioning.evaluated} 组排列
@@ -895,10 +963,28 @@ export default function App() {
                     </div>
                     <div className="flex flex-wrap gap-2">
                       <button
+                        onClick={() => autoplaySandbox('turn')}
+                        disabled={autoplaying}
+                        className="h-8 shrink-0 whitespace-nowrap rounded-lg border border-blue-200 bg-blue-50 px-3 text-xs font-medium text-blue-800 hover:bg-blue-100 disabled:opacity-40"
+                      >
+                        {autoplaying ? '推演中...' : 'AI 代打本回合'}
+                      </button>
+                      <button
+                        onClick={() => autoplaySandbox('match')}
+                        disabled={autoplaying}
+                        className="h-8 shrink-0 whitespace-nowrap rounded-lg border border-neutral-200 bg-white px-3 text-xs font-medium text-neutral-800 hover:bg-neutral-50 disabled:opacity-40"
+                      >
+                        AI 托管整局
+                      </button>
+                      <button
                         onClick={async () => {
                           if (!sandboxSid) return
-                          const res = await api.sandboxOptimizePos(sandboxSid, 256)
-                          setSandboxPos(res)
+                          try {
+                            const res = await api.sandboxOptimizePos(sandboxSid, 256)
+                            setSandboxPos(res)
+                          } catch (err: any) {
+                            notify(`站位测算失败: ${err.message}`)
+                          }
                         }}
                         className="h-8 shrink-0 whitespace-nowrap rounded-lg border border-neutral-200 bg-white px-3 text-xs font-medium text-neutral-800 hover:bg-neutral-50"
                       >
@@ -1039,6 +1125,21 @@ export default function App() {
                     </button>
                   ))}
                 </div>
+                {sandboxTrace.length > 0 && (
+                  <div className="rounded-xl border border-blue-200/80 bg-blue-50/50 p-3 text-xs">
+                    <div className="mb-1.5 font-semibold text-blue-900">
+                      AI 最近托管动作记录（{sandboxTrace.length} 步）
+                    </div>
+                    <div className="max-h-40 space-y-1 overflow-y-auto pr-1 text-[11px] text-neutral-700">
+                      {sandboxTrace.slice(-18).map((st, idx) => (
+                        <div key={idx} className="truncate">
+                          <span className="mr-1 font-mono text-neutral-400">T{st.turn}</span>
+                          {st.label_zh}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 {activeQuiz?.label_summary?.answer && (
                   <div className="rounded-xl border border-neutral-200 bg-neutral-50 p-3 text-xs">
                     <div className="font-semibold text-neutral-800">TavernBench 标准答案参考</div>
@@ -1067,13 +1168,22 @@ export default function App() {
                 <div className="space-y-3">
                   <div>
                     <label className="mb-1.5 block text-xs font-medium text-neutral-700">
-                      Power.log 文件路径
+                      Power.log 文件路径或 Logs 目录（填 auto 自动追踪最新对局）
                     </label>
                     <input
                       value={watchPath}
                       onChange={(e) => setWatchPath(e.target.value)}
                       className="h-9 w-full rounded-lg border border-neutral-200 bg-white px-3 font-mono text-xs text-neutral-900"
                     />
+                    {status?.default_log_dirs?.length ? (
+                      <button
+                        type="button"
+                        onClick={() => setWatchPath(status.default_log_dirs[0])}
+                        className="mt-1.5 text-[11px] text-blue-700 hover:underline"
+                      >
+                        使用已探测到的炉石目录：{status.default_log_dirs[0]}
+                      </button>
+                    ) : null}
                   </div>
                   <div className="flex items-center gap-2.5">
                     <label className="text-xs font-medium text-neutral-700">估算 MMR 分段</label>

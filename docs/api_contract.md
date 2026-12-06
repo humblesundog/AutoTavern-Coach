@@ -14,9 +14,14 @@ Base URL (local): `http://localhost:8765`
 - `POST /api/log/upload` (`multipart/form-data`: `file`, query `patch_version`, `mmr_estimate`)
 - `GET /api/log/matches?patch_version=&limit=50`
 - `GET /api/log/matches/{match_id}/turns`
-- `POST /api/log/analyze-snapshot` → Reconstructs `TavernGym` state from a `TurnSnapshot` and returns `{ game_view, advice, positioning }`
+- `POST /api/log/analyze-snapshot` → Reconstructs `TavernGym` state from a `TurnSnapshot` and returns `{ game_view, advice, positioning }`.
+  Real log snapshots may include `pending_choice`, `options_id`, `client_options`, `hero_powers` and `lobby_races`. A `null` client-options set means the request is incomplete or consumed. Action recommendations use the current logged request and match entity IDs.
+  The Vanessa hero power entry can include `discover_tier` (1–6) from the current Power.log tag.
+  A Timewarp replay snapshot may provide `recruit_gold` when the normal shop balance is observed independently of `chronum`. An explicit zero `chronum` represents a depleted Timewarp budget.
+  When no observed opponent board can be reconstructed, `combat_odds` and `positioning` are `null`. Estimates based on a logged board include `opponent_observed_turn`.
 - `GET /api/data/opponent-library?patch_version=` → Per-patch, per-turn opponent board stats
 - `POST /api/data/opponent-library/export?patch_version=&min_mmr=0`
+  Library rows use `turn` for the actual `observed_turn`, include `snapshot_turn`, `player_id`, and `observation_source`, and identify `mmr_bucket` as a local player estimate or unknown through `mmr_source`. The stats endpoint reports the excluded legacy row count as `legacy_opponent_boards_excluded`.
 
 ## Sandbox & TavernBench Quiz
 - `POST /api/sandbox/new` `{ seed?, state_json? }` → `{ session_id, view, advice }`

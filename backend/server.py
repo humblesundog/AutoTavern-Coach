@@ -13,7 +13,7 @@ import time
 import uuid
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, File, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -23,10 +23,11 @@ from pydantic import BaseModel
 
 import taverngym
 from backend.art_cache import ArtCache
-from training.coach.advisor import CoachAdvisor, snapshot_to_game
+from training.coach.advisor import CoachAdvisor, analyze_snapshot_state, snapshot_to_game
+from training.coach.runtime import LatestPositioningWorker, enrich_minion_list, enrich_snapshot, snapshot_signature
 from training.config import PRESETS, get_preset
 from training.data.card_features import prepare_card_table
-from training.data.log_watcher import PowerLogWatcher, detect_default_log_paths
+from training.data.log_watcher import PowerLogWatcher, detect_default_log_paths, resolve_latest_power_log
 from training.data.match_store import MatchStore
 from training.data.powerlog_parser import PowerLogParser, parse_power_log_file
 from training.eval.bench_eval import evaluate_checkpoint_on_bench, load_bench_game, load_tavernbench_tasks
@@ -56,6 +57,16 @@ sandbox_sessions: dict[str, taverngym.Game] = {}
 watcher: PowerLogWatcher | None = None
 ws_clients: set[WebSocket] = set()
 main_loop: asyncio.AbstractEventLoop | None = None
+latest_live_payload: dict[str, Any] | None = None
+_live_infer_lock = threading.Lock()
+_live_positioning = LatestPositioningWorker()
+_last_live_sig: tuple[Any, ...] | None = None
+_last_live_ts: float = 0.0
+
+DEFAULT_ONNX_CANDIDATES = (
+    REPO_ROOT / "runs" / "s15_37_2_18m" / "coach_18m.onnx",
+    REPO_ROOT / "runs" / "s15_37_2_18m" / "checkpoints" / "best.onnx",
+)
 
 train_state: dict[str, Any] = {
     "running": False,
@@ -69,14 +80,52 @@ train_state: dict[str, Any] = {
 active_trainer: PPOTrainer | None = None
 
 
+def _auto_load_default_model() -> None:
+    if advisor.has_model:
+        return
+    for cand in DEFAULT_ONNX_CANDIDATES:
+        if cand.is_file():
+            try:
+                advisor.load_model(cand, strict_contract=True)
+                return
+            except Exception:
+                continue
+
+
+def _enrich_minion_list(items: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    return enrich_minion_list(advisor, items)
+
+
+def _enrich_snapshot(snap: dict[str, Any]) -> dict[str, Any]:
+    return enrich_snapshot(advisor, snap)
+
+
+def _auto_start_default_watcher() -> None:
+    global watcher
+    if watcher and watcher.running:
+        return
+    try:
+        start_log_watcher(WatcherStartReq(log_path="auto", from_beginning=False))
+    except Exception:
+        pass
+
+
 @app.on_event("startup")
 async def _on_startup() -> None:
     global main_loop
     main_loop = asyncio.get_running_loop()
+    _auto_load_default_model()
+    _auto_start_default_watcher()
     # Pre-seed sample match on first run so the UI immediately has real data to inspect
     if not store.list_matches(limit=1) and SAMPLE_LOG.is_file():
         for m in parse_power_log_file(SAMPLE_LOG, patch_version=taverngym.game_version(), mmr_estimate=8500):
             store.ingest_match(m)
+
+
+@app.on_event("shutdown")
+async def _on_shutdown() -> None:
+    if watcher and watcher.running:
+        watcher.stop()
 
 
 def _broadcast_ws(event_type: str, payload: dict[str, Any]) -> None:
@@ -123,7 +172,7 @@ def get_status() -> dict[str, Any]:
         "advisor_mode": "rl_hybrid" if advisor.has_model else "engine_lookahead",
         "advisor_model": advisor.checkpoint_meta or None,
         "watcher_running": watcher.running if watcher else False,
-        "watcher_path": str(watcher.log_path) if watcher else None,
+        "watcher_path": str(watcher.log_path) if (watcher and watcher.log_path.is_file()) else None,
         "default_log_dirs": detect_default_log_paths(),
         "training_running": train_state["running"],
     }
@@ -136,6 +185,19 @@ def get_card_art(kind: str, card_id: str) -> Response:
         raise HTTPException(status_code=404, detail="Art unavailable")
     content, mime = res
     return Response(content=content, media_type=mime, headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.get("/api/catalog/names")
+def get_catalog_names() -> dict[str, dict[str, Any]]:
+    return {
+        cid: {
+            "name_zh": c.get("name_zh") or c.get("name") or cid,
+            "name": c.get("name") or cid,
+            "tier": c.get("tier", 0),
+            "kind": c.get("kind", ""),
+        }
+        for cid, c in advisor.catalog.items()
+    }
 
 
 @app.get("/api/catalog/search")
@@ -181,28 +243,73 @@ class WatcherStartReq(BaseModel):
     from_beginning: bool = True
 
 
+def _analyze_enriched_snapshot(enriched: dict[str, Any]) -> dict[str, Any]:
+    return analyze_snapshot_state(advisor, enriched, combat_sims=256, pos_sims=192)
+
+
+def _snap_signature(s: dict[str, Any]) -> tuple[Any, ...]:
+    return snapshot_signature(s)
+
 @app.post("/api/log/watch/start")
 def start_log_watcher(req: WatcherStartReq) -> dict[str, Any]:
-    global watcher
-    if watcher and watcher.running:
-        watcher.stop()
-    p = Path(req.log_path)
-    if not p.is_file():
-        raise HTTPException(status_code=400, detail=f"Log file not found: {req.log_path}")
+    global watcher, latest_live_payload, _last_live_sig, _last_live_ts
+    # Validate requested path BEFORE stopping any active watcher
+    raw_target = req.log_path.strip() or "auto"
+    resolved = resolve_latest_power_log(raw_target)
+    if raw_target.lower() != "auto":
+        raw_p = Path(raw_target)
+        if resolved is None or not resolved.is_file():
+            raise HTTPException(status_code=400, detail=f"Log file not found: {req.log_path}")
+        if not raw_p.is_dir() and resolved.suffix.lower() != ".log":
+            raise HTTPException(status_code=400, detail=f"Invalid log path (must be a .log file or Logs directory): {req.log_path}")
     patch = req.patch_version or taverngym.game_version()
 
+    if watcher and watcher.running:
+        watcher.stop()
+    latest_live_payload = None
+    _last_live_sig = None
+    _last_live_ts = 0.0
+
     def _on_snap(snap: dict) -> None:
-        _broadcast_ws("live_snapshot", snap)
+        global latest_live_payload, _last_live_sig, _last_live_ts
+        enriched = _enrich_snapshot(snap)
+        sig = _snap_signature(enriched)
+        now = time.monotonic()
+        with _live_infer_lock:
+            if sig == _last_live_sig:
+                return
+            latest_live_payload = None
+            _broadcast_ws("live_snapshot", enriched)
+            try:
+                jobs = []
+                analysis = analyze_snapshot_state(advisor, enriched, positioning_sink=jobs.append)
+                payload = {"snapshot": enriched, "analysis": analysis, "updated_at": time.time()}
+                latest_live_payload = payload
+                _last_live_sig = sig
+                _last_live_ts = now
+                _broadcast_ws("live_advice", payload)
+            except Exception:
+                return
+        if jobs:
+            def publish(positioning: dict) -> None:
+                global latest_live_payload
+                with _live_infer_lock:
+                    if latest_live_payload is not payload:
+                        return
+                    latest_live_payload = {**payload, "analysis": {**analysis, "positioning": positioning}}
+                    _broadcast_ws("live_advice", latest_live_payload)
+
+            _live_positioning.submit(jobs[0], publish)
 
     watcher = PowerLogWatcher(
-        log_path=p,
+        log_path=raw_target,
         store=store,
         patch_version=patch,
         mmr_estimate=req.mmr_estimate,
         on_snapshot=_on_snap,
     )
     watcher.start(from_beginning=req.from_beginning)
-    return {"started": True, "log_path": str(p), "patch_version": patch}
+    return {"started": True, "log_path": str(watcher.log_path), "patch_version": patch}
 
 
 @app.post("/api/log/watch/stop")
@@ -210,6 +317,15 @@ def stop_log_watcher() -> dict[str, Any]:
     if watcher and watcher.running:
         watcher.stop()
     return {"stopped": True}
+
+
+@app.get("/api/live/latest")
+def get_live_latest() -> dict[str, Any]:
+    return {
+        "watcher_running": watcher.running if watcher else False,
+        "watcher_path": str(watcher.log_path) if (watcher and watcher.log_path.is_file()) else None,
+        "live": latest_live_payload,
+    }
 
 
 @app.post("/api/log/import-sample")
@@ -240,7 +356,14 @@ async def upload_power_log(
 
 @app.get("/api/log/matches")
 def list_matches(patch_version: str | None = None, limit: int = 50) -> list[dict]:
-    return store.list_matches(patch_version=patch_version, limit=limit)
+    rows = store.list_matches(patch_version=patch_version, limit=limit)
+    out = []
+    for r in rows:
+        item = dict(r)
+        if item.get("local_hero"):
+            item["local_hero_zh"] = advisor.card_name_zh(item["local_hero"], default_label="未知英雄")
+        out.append(item)
+    return out
 
 
 @app.get("/api/log/matches/{match_id}/turns")
@@ -248,19 +371,13 @@ def get_match_turns(match_id: str) -> list[dict]:
     turns = store.get_match_turns(match_id)
     if not turns:
         raise HTTPException(status_code=404, detail="Match not found")
-    return turns
+    return [_enrich_snapshot(t) for t in turns]
 
 
 @app.post("/api/log/analyze-snapshot")
 def analyze_log_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
-    g = snapshot_to_game(snapshot)
-    rec = advisor.recommend(g, seat=0, top_k=5, combat_sims=256)
-    pos = advisor.optimize_positioning(g, seat=0, sims_per_eval=192)
-    return {
-        "game_view": json.loads(g.view(0)),
-        "advice": rec,
-        "positioning": pos,
-    }
+    enriched = _enrich_snapshot(snapshot)
+    return _analyze_enriched_snapshot(enriched)
 
 
 @app.get("/api/data/opponent-library")
@@ -291,6 +408,77 @@ class SandboxStepReq(BaseModel):
 
 class SandboxDebugReq(BaseModel):
     cmd: dict[str, Any]
+
+
+class SandboxAutoplayReq(BaseModel):
+    mode: Literal["turn", "match"] = "turn"
+    max_steps: int = 80
+
+
+def _advance_sandbox_bots(g: taverngym.Game) -> None:
+    for _ in range(500):
+        if g.is_over() or g.needs_action(0):
+            break
+        progressed = False
+        for p in range(1, g.num_players):
+            if g.needs_action(p):
+                g.step(p, g.bot_action(p))
+                progressed = True
+        if not progressed:
+            break
+
+
+def _pick_sandbox_action(g: taverngym.Game) -> int:
+    import numpy as np
+
+    mask = np.frombuffer(g.legal_mask(0), dtype=np.uint8).astype(bool)
+    legal = np.flatnonzero(mask)
+    if legal.size == 0:
+        return 0
+    if advisor.has_model:
+        f_b, c_b = g.observe(0)
+        f_np = np.frombuffer(f_b, dtype="<f4").copy()
+        c_np = np.frombuffer(c_b, dtype="<i4").copy()
+        logits_np, _, _ = advisor.infer(f_np, c_np, mask)
+        return int(legal[int(np.argmax(logits_np[legal]))])
+    return int(g.bot_action(0))
+
+
+@app.post("/api/sandbox/{sid}/autoplay")
+def sandbox_autoplay(sid: str, req: SandboxAutoplayReq) -> dict[str, Any]:
+    g = sandbox_sessions.get(sid)
+    if g is None:
+        raise HTTPException(status_code=404, detail="Sandbox session not found")
+    start_turn = g.turn
+    limit = max(1, min(400, req.max_steps))
+    trace: list[dict[str, Any]] = []
+
+    for _ in range(limit):
+        if g.is_over():
+            break
+        if req.mode == "turn" and g.turn != start_turn:
+            break
+        if not g.needs_action(0):
+            _advance_sandbox_bots(g)
+            if g.is_over() or (req.mode == "turn" and g.turn != start_turn):
+                break
+        if not g.needs_action(0):
+            break
+        view_before = json.loads(g.view(0))
+        act = _pick_sandbox_action(g)
+        label_zh, _ = advisor._describe_action(act, view_before)
+        g.step(0, act)
+        trace.append({"turn": int(g.turn), "action": act, "label_zh": label_zh})
+        _advance_sandbox_bots(g)
+
+    return {
+        "session_id": sid,
+        "is_over": g.is_over(),
+        "placements": list(g.placements()) if g.is_over() else None,
+        "steps_taken": trace,
+        "view": json.loads(g.view(0)),
+        "advice": advisor.recommend(g, seat=0, top_k=5, combat_sims=256) if not g.is_over() else None,
+    }
 
 
 @app.post("/api/sandbox/new")
@@ -496,7 +684,8 @@ class EvalBenchReq(BaseModel):
 @app.post("/api/coach/load-model")
 def api_load_coach_model(req: LoadModelReq) -> dict[str, Any]:
     try:
-        meta = advisor.load_model(req.checkpoint_path)
+        with _live_infer_lock:
+            meta = advisor.load_model(req.checkpoint_path)
         return {"loaded": True, "meta": meta}
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -504,16 +693,22 @@ def api_load_coach_model(req: LoadModelReq) -> dict[str, Any]:
 
 @app.post("/api/coach/unload-model")
 def api_unload_coach_model() -> dict[str, Any]:
-    advisor.unload_model()
+    with _live_infer_lock:
+        advisor.unload_model()
     return {"loaded": False}
 
 
 @app.post("/api/train/export-onnx")
 def api_export_onnx(req: LoadModelReq) -> dict[str, Any]:
     try:
-        model, _ = load_checkpoint(req.checkpoint_path, device="cpu", strict_contract=True)
+        model, payload = load_checkpoint(req.checkpoint_path, device="cpu", strict_contract=True)
         out = Path(req.checkpoint_path).with_suffix(".onnx")
         model.export_onnx(out)
+        meta_p = out.with_suffix(out.suffix + ".meta.json")
+        if meta_p.is_file():
+            meta = json.loads(meta_p.read_text(encoding="utf-8"))
+            meta["iteration"] = int(payload.get("iteration", 0))
+            meta_p.write_text(json.dumps(meta, indent=2), encoding="utf-8")
         return {"exported": True, "onnx_path": str(out), "size_mb": round(out.stat().st_size / (1024 * 1024), 2)}
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -543,10 +738,16 @@ async def ws_live(websocket: WebSocket) -> None:
     ws_clients.add(websocket)
     try:
         if watcher and watcher.latest_snapshot:
-            await websocket.send_text(json.dumps({"type": "live_snapshot", "data": watcher.latest_snapshot}))
+            await websocket.send_text(
+                json.dumps({"type": "live_snapshot", "data": _enrich_snapshot(watcher.latest_snapshot)}, ensure_ascii=False)
+            )
+        if latest_live_payload is not None:
+            await websocket.send_text(json.dumps({"type": "live_advice", "data": latest_live_payload}, ensure_ascii=False))
         while True:
             await websocket.receive_text()
     except WebSocketDisconnect:
+        pass
+    finally:
         ws_clients.discard(websocket)
 
 
@@ -562,4 +763,4 @@ if FRONTEND_DIST.is_dir():
         candidate = FRONTEND_DIST / full_path
         if candidate.is_file():
             return FileResponse(candidate)
-        return FileResponse(FRONTEND_DIST / "index.html")
+        return FileResponse(FRONTEND_DIST / "index.html", headers={"Cache-Control": "no-store"})
