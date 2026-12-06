@@ -176,10 +176,21 @@ def snapshot_to_game_with_slot_map(snapshot: dict[str, Any]) -> tuple[taverngym.
     for z in ("board", "hand", "shop"):
         _dbg(g, cmd="clear_zone", p=0, zone=z)
 
+    layout_dims = dict(taverngym.layout())
+    zone_caps = {
+        "board": int(layout_dims["N_BOARD"]),
+        "hand": int(layout_dims["N_HAND"]),
+        "shop": int(layout_dims["N_SHOP"]),
+    }
+
     def add_zone_items(seat: int, zone: str, items: list[dict]) -> tuple[list[int], int]:
         orig_indices: list[int] = []
         dropped = 0
+        cap = zone_caps.get(zone, 99)
         for idx, it in enumerate(items):
+            if len(orig_indices) >= cap:
+                dropped += 1
+                continue
             cid = _resolve_card_id(it.get("card_id", ""), cat)
             if cid not in cat:
                 dropped += 1

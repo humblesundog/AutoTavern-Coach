@@ -203,3 +203,33 @@ def test_standard_constructed_match_is_skipped():
         _gs("TAG_CHANGE Entity=GameEntity tag=STATE value=COMPLETE"),
     ])
     assert parser.finalize() == []
+
+
+def test_snapshot_to_game_caps_overflow_hand_without_crashing():
+    from training.coach.advisor import snapshot_to_game_with_slot_map
+
+    # Patch 37.2 allows 11+ cards in hand (reproduced from real Dec 3 Power.log line 452551).
+    hand_ids = [
+        "BG37_182", "BG37_039", "BG37_876", "BG37_042", "BG31_819",
+        "BG28_518", "BG34_330", "BG34_638t", "BG34_635t", "BG37_890",
+        "BG37_Giant_402",
+    ]
+    snap = {
+        "turn": 9,
+        "phase": "recruit",
+        "gold": 10,
+        "tier": 4,
+        "health": 25,
+        "armor": 0,
+        "hero_card_id": "TB_BaconShop_HERO_34",
+        "board": [],
+        "shop": [],
+        "hand": [
+            {"entity_id": 6000 + i, "card_id": cid, "atk": 3, "hp": 3, "zone_pos": i + 1}
+            for i, cid in enumerate(hand_ids)
+        ],
+    }
+    game, slots = snapshot_to_game_with_slot_map(snap)
+    assert len(slots["hand"]) == 10
+    assert slots["hand_dropped"] == 1
+    assert any(game.legal_mask(0))
