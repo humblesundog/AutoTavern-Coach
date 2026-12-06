@@ -1,7 +1,15 @@
-"""One-click Google AI Pro Colab L4 launcher with Google Drive .whl caching & auto-resume.
+"""One-click Google AI Pro Colab L4 / A100 launcher with Drive .whl caching & paper-stage support.
 
-Usage inside a Google Colab L4 cell:
-    !python colab/colab_train_l4.py --drive-root /content/drive/MyDrive/AutoTavern --iterations 500
+Usage inside a Google Colab L4 cell (Paper Stage from iter_00480.pt):
+    !python colab/colab_train_l4.py \
+        --drive-root /content/drive/MyDrive/AutoTavern \
+        --preset colab_l4_paper_stage \
+        --run-name s15_37_2_paper_stage_s1041 \
+        --init /content/drive/MyDrive/AutoTavern/runs/s15_37_2_18m/checkpoints/iter_00480.pt \
+        --kl-anchor /content/drive/MyDrive/AutoTavern/runs/s15_37_2_18m/checkpoints/iter_00480.pt \
+        --kl-anchor-steps 30000000 \
+        --max-steps 100000000 \
+        --iterations 400
 """
 
 from __future__ import annotations
@@ -73,12 +81,21 @@ def ensure_runtime_deps() -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Google AI Pro Colab L4 AutoTavern 18M trainer")
+    ap = argparse.ArgumentParser(description="Google AI Pro Colab L4/A100 AutoTavern 18M trainer")
     ap.add_argument("--drive-root", default="/content/drive/MyDrive/AutoTavern")
-    ap.add_argument("--preset", default="colab_l4_18m")
-    ap.add_argument("--iterations", type=int, default=500)
-    ap.add_argument("--run-name", default="v1_18m_pfsp")
-    ap.add_argument("--bc-warmstart-games", type=int, default=300)
+    ap.add_argument("--preset", default="colab_l4_paper_stage")
+    ap.add_argument("--iterations", type=int, default=300)
+    ap.add_argument("--max-steps", type=int, default=0)
+    ap.add_argument("--target-batch-steps", type=int, default=0)
+    ap.add_argument("--seed", type=int, default=1041)
+    ap.add_argument("--run-name", default="s15_37_2_paper_stage_s1041")
+    ap.add_argument("--init", default="", help="Optional weights-only init checkpoint (used only when latest.pt does not exist yet)")
+    ap.add_argument("--kl-anchor", default="", help="Optional frozen KL anchor checkpoint for stage-to-stage continual training")
+    ap.add_argument("--kl-coef", type=float, default=-1.0)
+    ap.add_argument("--kl-anchor-steps", type=int, default=-1)
+    ap.add_argument("--opponent-mix", default="", choices=["", "default", "mixed_strong"])
+    ap.add_argument("--opponent-calibration", default="")
+    ap.add_argument("--bc-warmstart-games", type=int, default=0)
     ap.add_argument("--skip-wheel", action="store_true")
     args = ap.parse_args()
 
@@ -109,7 +126,7 @@ def main() -> None:
             "128",
         ]
     )
-    if args.bc_warmstart_games > 0 and not latest_ckpt.is_file():
+    if args.bc_warmstart_games > 0 and not latest_ckpt.is_file() and not args.init:
         run(
             [
                 sys.executable,
@@ -129,25 +146,54 @@ def main() -> None:
                 "16",
             ]
         )
-    run(
-        [
-            sys.executable,
-            "-m",
-            "training.scripts.train",
-            "--preset",
-            args.preset,
-            "--run-dir",
-            str(run_dir),
-            "--card-cache",
-            str(card_cache),
-            "--iterations",
-            str(args.iterations),
-            "--resume",
-            "auto",
-            "--export-onnx",
-            str(onnx_out),
-        ]
-    )
+
+    train_cmd = [
+        sys.executable,
+        "-u",
+        "-X",
+        "utf8",
+        "-m",
+        "training.scripts.train",
+        "--preset",
+        args.preset,
+        "--device",
+        "cuda",
+        "--seed",
+        str(args.seed),
+        "--run-dir",
+        str(run_dir),
+        "--card-cache",
+        str(card_cache),
+        "--iterations",
+        str(args.iterations),
+        "--export-onnx",
+        str(onnx_out),
+    ]
+    if latest_ckpt.is_file():
+        print(f"Resuming existing run from {latest_ckpt}", flush=True)
+        train_cmd.extend(["--resume", "auto"])
+    elif args.init:
+        print(f"Starting new stage initialized from {args.init}", flush=True)
+        train_cmd.extend(["--init", args.init])
+    else:
+        train_cmd.extend(["--resume", "auto"])
+
+    if args.max_steps > 0:
+        train_cmd.extend(["--max-steps", str(args.max_steps)])
+    if args.target_batch_steps > 0:
+        train_cmd.extend(["--target-batch-steps", str(args.target_batch_steps)])
+    if args.kl_anchor:
+        train_cmd.extend(["--kl-anchor", args.kl_anchor])
+    if args.kl_coef >= 0:
+        train_cmd.extend(["--kl-coef", str(args.kl_coef)])
+    if args.kl_anchor_steps >= 0:
+        train_cmd.extend(["--kl-anchor-steps", str(args.kl_anchor_steps)])
+    if args.opponent_mix:
+        train_cmd.extend(["--opponent-mix", args.opponent_mix])
+    if args.opponent_calibration and Path(args.opponent_calibration).is_file():
+        train_cmd.extend(["--opponent-calibration", args.opponent_calibration])
+
+    run(train_cmd)
 
 
 if __name__ == "__main__":

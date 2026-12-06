@@ -213,3 +213,44 @@ def test_deepseek_dry_run_ppo_paper_audit():
     data = json.loads(proc.stdout)
     assert data["job"] == "ppo-paper-audit"
     assert data["input_bytes"] < 160_000
+
+
+def test_deepseek_video_matcher_and_row_builder():
+    from scripts.deepseek_video_annotate import CatalogMatcher, vision_to_annotation_row
+
+    matcher = CatalogMatcher()
+    # Exact match for Hero Eternus & common Timewarp OCR misread ("覆水难收" -> "时空扭曲")
+    assert matcher.resolve("伊特努丝", ("hero",)) == "BG37_HERO_301"
+    tw_id = matcher.resolve("覆水难收的智慧之球", ("minion", "tavern_spell", "spell"))
+    assert tw_id == "BG37_Giant_887"
+    assert matcher.resolve("完全不存在的虚构卡牌XYZ", ("minion",)) is None
+
+    row = vision_to_annotation_row(
+        {"match_id": "m1", "turn": 1, "kind": "hero_select", "before_ms": 1000, "after_ms": 5000},
+        {
+            "turn": 1,
+            "phase": "hero_select",
+            "before": {
+                "tier": 1,
+                "gold": 3,
+                "pending_options": [
+                    {"name_zh": "伊特努丝"},
+                    {"name_zh": "不存在的英雄"},
+                ],
+            },
+            "after": {},
+            "decision": {"kind": "hero_select", "slot": 0, "card_name_zh": "伊特努丝"},
+            "adjacent_action": True,
+            "missing": ["lobby_races"],
+        },
+        matcher,
+        source="local.mp4",
+        recording_id="rec-1",
+        patch="37.2",
+        split="train",
+    )
+    assert row["before"]["pending_choice"]["options"] == [{"card_id": "BG37_HERO_301"}]
+    assert row["decision"]["card_id"] == "BG37_HERO_301"
+    assert "lobby_races" in row["missing"]
+    assert any("unmatched" in m for m in row["missing"])
+
