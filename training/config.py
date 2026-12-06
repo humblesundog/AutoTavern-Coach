@@ -5,7 +5,15 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Literal
 
-PresetName = Literal["smoke", "rtx4060_18m", "rtx4060_recovery", "colab_l4_18m", "cloud_a100_18m"]
+PresetName = Literal[
+    "smoke",
+    "rtx4060_18m",
+    "rtx4060_recovery",
+    "rtx4060_paper_stage",
+    "colab_l4_18m",
+    "colab_l4_paper_stage",
+    "cloud_a100_18m",
+]
 
 
 @dataclass
@@ -29,8 +37,11 @@ class PPOConfig:
     controlled_seats: int = 6
     rollout_steps: int = 256
     complete_episode_batches: bool = False
+    target_batch_steps: int = 0  # Accumulate multiple complete cohorts per PPO update when > 0
     pressure_opponents: bool = False
     anchor_opponent: bool = False
+    opponent_mix: str = "default"  # "default" | "mixed_strong" (anchor + PFSP + calibrated curve bots)
+    opponent_calibration_path: str = ""  # Calibrated turn-curve JSON built from train-split video + real logs
     turn_action_caps: tuple[int, ...] = (15, 20, 25, 30, 40, 50, 60, 75, 90)
     freeze_presses_per_turn: int = 2
     loop_penalty: float = 0.01
@@ -50,6 +61,7 @@ class PPOConfig:
     placement_coef: float = 0.2
     ent_coef: float = 0.002
     kl_anchor_coef: float = 0.0
+    kl_anchor_steps: int = 0  # Release KL anchor to 0.0 once total_steps >= kl_anchor_steps (0 = never release)
     target_kl: float = 0.0  # Early-stop PPO update epochs if > 0 and approx KL exceeds limit
     use_bf16: bool = True
     store_obs_fp16: bool = True
@@ -68,6 +80,7 @@ class PPOConfig:
     total_iterations: int = 300
     eval_interval: int = 20
     eval_games: int = 64
+    update_best_from_eval: bool = True
     save_interval: int = 10
     seed: int = 42
     run_dir: str = "runs/default"
@@ -188,6 +201,54 @@ PRESETS: dict[PresetName, TrainConfig] = {
         device="cuda",
         notes="Complete-episode paired-experiment baseline on RTX 4060.",
     ),
+    "rtx4060_paper_stage": TrainConfig(
+        preset="rtx4060_paper_stage",
+        model=ModelConfig(
+            d_model=384,
+            n_layers=8,
+            n_heads=8,
+            d_ff=1280,
+            card_id_dim=128,
+            text_emb_dim=128,
+        ),
+        ppo=PPOConfig(
+            n_games=16,
+            threads=6,
+            controlled_seats=8,
+            learner_seats=2,
+            rollout_steps=2048,
+            complete_episode_batches=True,
+            target_batch_steps=65536,
+            opponent_mix="mixed_strong",
+            gamma=1.0,
+            gae_lambda=0.995,
+            lr=6e-6,
+            min_lr=5e-6,
+            ppo_epochs=1,
+            minibatch_size=256,
+            grad_accum_steps=32,  # Effective minibatch 8,192 (paper) within ~3.5GB VRAM
+            clip_coef=0.2,
+            vf_coef=0.5,
+            placement_coef=0.1,
+            ent_coef=0.002,
+            kl_anchor_coef=0.1,
+            kl_anchor_steps=10_000_000,  # Release KL anchor after first 1/3 of a 30M-step stage
+            target_kl=0.05,
+            use_bf16=True,
+            store_obs_fp16=True,
+            total_iterations=500,
+            eval_interval=10,
+            eval_games=64,
+            update_best_from_eval=False,
+            save_interval=5,
+            snapshot_interval=5,
+            max_pool_size=16,
+            run_dir="runs/rtx4060_paper_stage",
+        ),
+        device="cuda",
+        text_encoder="hash",
+        notes="Paper-aligned (arXiv:2610.33845) stage finetune on RTX 4060: 65k batch accum, 8-seat strong mix, gamma=1.0/lambda=0.995, 1 epoch, 8192 minibatch, scheduled KL release.",
+    ),
     "colab_l4_18m": TrainConfig(
         preset="colab_l4_18m",
         model=ModelConfig(
@@ -223,6 +284,55 @@ PRESETS: dict[PresetName, TrainConfig] = {
         device="cuda",
         text_encoder="hash",
         notes="Primary training preset: full 18M model on Google AI Pro Colab L4 (24GB VRAM, 12 CPU cores, 52GB RAM).",
+    ),
+    "colab_l4_paper_stage": TrainConfig(
+        preset="colab_l4_paper_stage",
+        model=ModelConfig(
+            d_model=384,
+            n_layers=8,
+            n_heads=8,
+            d_ff=1280,
+            card_id_dim=128,
+            text_emb_dim=128,
+        ),
+        ppo=PPOConfig(
+            n_games=64,
+            threads=10,
+            controlled_seats=8,
+            learner_seats=2,
+            rollout_steps=2048,
+            complete_episode_batches=True,
+            target_batch_steps=262144,
+            opponent_mix="mixed_strong",
+            gamma=1.0,
+            gae_lambda=0.995,
+            lr=6e-6,
+            min_lr=5e-6,
+            ppo_epochs=1,
+            minibatch_size=1024,
+            grad_accum_steps=8,  # Effective minibatch 8,192 (paper)
+            clip_coef=0.2,
+            vf_coef=0.5,
+            placement_coef=0.1,
+            ent_coef=0.002,
+            kl_anchor_coef=0.1,
+            kl_anchor_steps=30_000_000,
+            target_kl=0.05,
+            use_bf16=True,
+            store_obs_fp16=True,
+            torch_compile=True,
+            total_iterations=300,
+            eval_interval=10,
+            eval_games=64,
+            update_best_from_eval=False,
+            save_interval=10,
+            snapshot_interval=5,
+            max_pool_size=16,
+            run_dir="runs/colab_l4_paper_stage",
+        ),
+        device="cuda",
+        text_encoder="hash",
+        notes="Paper-aligned (arXiv:2610.33845) large-batch stage on Colab L4 (24GB VRAM): 262k batch accum, 8-seat strong mix, scheduled KL release.",
     ),
     "cloud_a100_18m": TrainConfig(
         preset="cloud_a100_18m",

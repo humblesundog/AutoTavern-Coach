@@ -16,14 +16,14 @@ import torch.nn.functional as F
 
 import taverngym
 from taverngym import BatchEnv
-from training.config import TrainConfig
+from training.config import PPOConfig, TrainConfig
 from training.data.card_features import prepare_card_table
 from training.data.obs_parser import ObsLayout
 from training.eval.arena import evaluate_vs_bots
 from training.models.checkpoint import load_checkpoint, save_checkpoint
 from training.models.entity_transformer import EntityTransformer
 from training.rl.league import OpponentLibraryAdapter, PFSPPool
-from training.rl.pressure import pressure_action
+from training.rl.pressure import fast_pressure_action, load_opponent_calibration, pressure_action
 from training.rl.rollout_buffer import AsyncSlotRolloutBuffer, FlatBatch
 
 
@@ -83,10 +83,14 @@ class PPOTrainer:
             eps=1e-5,
         )
 
-        # Optional KL anchor reference policy for stage-to-stage continual training
+        # Optional KL anchor reference policy for stage-to-stage continual training / anchor opponent seats
         self.anchor_model: EntityTransformer | None = None
         self._anchor_digest: str | None = None
-        if kl_anchor_ckpt and cfg.ppo.kl_anchor_coef > 0:
+        if kl_anchor_ckpt and (
+            cfg.ppo.kl_anchor_coef > 0
+            or cfg.ppo.anchor_opponent
+            or cfg.ppo.opponent_mix == "mixed_strong"
+        ):
             digest = hashlib.sha256()
             with Path(kl_anchor_ckpt).open("rb") as anchor_file:
                 for block in iter(lambda: anchor_file.read(1 << 20), b""):
@@ -97,7 +101,14 @@ class PPOTrainer:
             for p in self.anchor_model.parameters():
                 p.requires_grad_(False)
 
-        # Build BatchEnv: controlled seats play learner + PFSP pool; remaining seats run Rust bots.
+        if cfg.ppo.target_batch_steps > 0 and not cfg.ppo.complete_episode_batches:
+            raise ValueError("target_batch_steps requires complete_episode_batches=True")
+        if cfg.ppo.opponent_mix not in ("default", "mixed_strong"):
+            raise ValueError(f"Unsupported opponent_mix: {cfg.ppo.opponent_mix!r}")
+
+        self.calibrated_tiers = load_opponent_calibration(cfg.ppo.opponent_calibration_path or None)
+
+        # Build BatchEnv: controlled seats play learner + PFSP / mixed_strong pool; remaining seats run Rust bots.
         controlled = tuple(range(cfg.ppo.controlled_seats))
         self.controlled = controlled
         self.env = self._new_env(cfg.ppo.seed)
@@ -109,10 +120,29 @@ class PPOTrainer:
             n_learn = max(1, min(cfg.ppo.learner_seats, k))
             self.learner_slot_mask = seat_ids < n_learn
         else:
+            n_learn = k
             self.learner_slot_mask = np.ones(self.env.n_slots, dtype=bool)
         self.opp_slot_mask = ~self.learner_slot_mask
-        self.anchor_slot_mask = self.opp_slot_mask & (seat_ids == cfg.ppo.learner_seats)
-        if cfg.ppo.anchor_opponent and (
+        self.anchor_slot_mask = self.opp_slot_mask & (seat_ids == n_learn)
+        self.pfsp_slot_mask = np.zeros(self.env.n_slots, dtype=bool)
+        self.curve_slot_mask = np.zeros(self.env.n_slots, dtype=bool)
+
+        if cfg.ppo.opponent_mix == "mixed_strong":
+            n_opp = k - n_learn
+            if n_opp < 2:
+                raise ValueError("opponent_mix='mixed_strong' requires at least 2 opponent seats")
+            if self.anchor_model is not None and n_opp >= 3:
+                n_anchor = max(1, n_opp // 3)
+                n_pfsp = max(1, n_opp // 3)
+                self.anchor_slot_mask = (seat_ids >= n_learn) & (seat_ids < n_learn + n_anchor)
+                self.pfsp_slot_mask = (seat_ids >= n_learn + n_anchor) & (seat_ids < n_learn + n_anchor + n_pfsp)
+                self.curve_slot_mask = seat_ids >= n_learn + n_anchor + n_pfsp
+            else:
+                n_pfsp = (n_opp + 1) // 2
+                self.anchor_slot_mask = np.zeros(self.env.n_slots, dtype=bool)
+                self.pfsp_slot_mask = (seat_ids >= n_learn) & (seat_ids < n_learn + n_pfsp)
+                self.curve_slot_mask = seat_ids >= n_learn + n_pfsp
+        elif cfg.ppo.anchor_opponent and (
             self.anchor_model is None or not cfg.ppo.pressure_opponents
             or not self.anchor_slot_mask.any() or cfg.ppo.controlled_seats - cfg.ppo.learner_seats < 2
         ):
@@ -175,9 +205,10 @@ class PPOTrainer:
         if self.cfg.ppo.complete_episode_batches:
             if league_state is None:
                 raise RuntimeError("Complete-episode resume requires saved opponents; use --init for weights only")
-            runtime_keys = {"run_dir", "eval_interval", "eval_games", "save_interval"}
+            default_ppo = PPOConfig()
+            runtime_keys = {"run_dir", "eval_interval", "eval_games", "save_interval", "update_best_from_eval"}
             for key, value in self.cfg.to_dict()["ppo"].items():
-                if key not in runtime_keys and saved_ppo.get(key, False) != value:
+                if key not in runtime_keys and saved_ppo.get(key, getattr(default_ppo, key, False)) != value:
                     raise RuntimeError(f"Recovery checkpoint uses a different {key}; use its original recipe")
             if extra.get("anchor_digest") != self._anchor_digest:
                 raise RuntimeError("Recovery requires the original KL anchor checkpoint")
@@ -201,141 +232,234 @@ class PPOTrainer:
         lr_max, lr_min = self.cfg.ppo.lr, self.cfg.ppo.min_lr
         return lr_min + 0.5 * (lr_max - lr_min) * (1.0 + math.cos(math.pi * frac))
 
+    def _effective_kl_coef(self) -> float:
+        """Paper-aligned KL anchor schedule: active for first kl_anchor_steps, then released to 0.0."""
+        if self.anchor_model is None or self.cfg.ppo.kl_anchor_coef <= 0:
+            return 0.0
+        if self.cfg.ppo.kl_anchor_steps > 0 and self.total_steps >= self.cfg.ppo.kl_anchor_steps:
+            return 0.0
+        return float(self.cfg.ppo.kl_anchor_coef)
+
     @torch.no_grad()
     def _collect_rollout(self) -> tuple[FlatBatch | None, dict[str, Any]]:
         self.model.eval()
         self.buffer.reset_batch()
-        if self.cfg.ppo.pressure_opponents:
-            opp_model = self.anchor_model
-            opp_id = "fixed_anchor_and_pressure" if self.cfg.ppo.anchor_opponent else "pressure_tempo_economy"
-        else:
-            opp_model, opp_id = self.league.sample_opponent(self.model, self.device)
+        mixed_strong = self.cfg.ppo.opponent_mix == "mixed_strong"
+        complete = self.cfg.ppo.complete_episode_batches
+        target_steps = int(self.cfg.ppo.target_batch_steps) if complete else 0
+
         opp_placements: list[int] = []
+        pfsp_results: list[tuple[str, list[int], list[int]]] = []
         n_learner_acts = 0
         n_freeze_move = 0
         n_loop_penalized = 0
         loop_pen = float(self.cfg.ppo.loop_penalty)
         t0 = time.perf_counter()
-        complete = self.cfg.ppo.complete_episode_batches
-        remaining = np.ones(self.env.n_slots, dtype=bool)
-        rollout_seed = None
-        if complete:
-            seeds = np.random.SeedSequence([self.cfg.ppo.seed, self.iteration]).generate_state(2)
-            rollout_seed = int(seeds[0])
-            self.env = self._new_env(rollout_seed)
-            torch.manual_seed(int(seeds[1]))
-            self._slot_freezes.fill(0)
-            self._slot_moves.fill(0)
-            self._slot_prev_move[:] = [None] * self.env.n_slots
+        cohorts_collected = 0
+        first_rollout_seed: int | None = None
+        last_opp_id = ""
+        curve_profiles = ("tempo", "economy", "scaling")
 
-        obs = self.env.observe()
-        for _ in range(self.cfg.ppo.rollout_steps):
-            ready = obs["ready"] & remaining
-            # Reopened games still need legal actions until the last original game finishes.
-            actions = obs["action_mask"].argmax(axis=1)
-            loop_penalties = np.zeros(self.env.n_slots, dtype=np.float32)
+        while True:
+            cohorts_collected += 1
+            cohort_idx = cohorts_collected - 1
+            if mixed_strong:
+                pfsp_model, pfsp_id = self.league.sample_opponent(self.model, self.device)
+                opp_model = pfsp_model
+                opp_id = f"mixed_strong:{pfsp_id}"
+            elif self.cfg.ppo.pressure_opponents:
+                opp_model = self.anchor_model
+                pfsp_id = ""
+                opp_id = "fixed_anchor_and_pressure" if self.cfg.ppo.anchor_opponent else "pressure_tempo_economy"
+            else:
+                opp_model, opp_id = self.league.sample_opponent(self.model, self.device)
+                pfsp_id = opp_id
+            last_opp_id = opp_id
 
-            # 1) Learner slots
-            l_idx = np.flatnonzero(ready & self.learner_slot_mask)
-            if l_idx.size > 0:
-                f_t = torch.from_numpy(obs["features"][l_idx]).to(self.device)
-                c_t = torch.from_numpy(obs["cards"][l_idx]).to(self.device)
-                m_t = torch.from_numpy(obs["action_mask"][l_idx]).to(self.device)
-                with torch.autocast(device_type=self.device.type, dtype=self.amp_dtype, enabled=self.use_bf16):
-                    act_t, lp_t, val_t, _ = self.model_exec.act(f_t, c_t, m_t, deterministic=False)
-                act_np = act_t.cpu().numpy()
-                actions[l_idx] = act_np
-                for idx_i, s_raw in enumerate(l_idx):
-                    s_int = int(s_raw)
-                    a = int(act_np[idx_i])
-                    n_learner_acts += 1
-                    if a == self.layout.a_end:
-                        self._slot_freezes[s_int] = 0
-                        self._slot_moves[s_int] = 0
-                        self._slot_prev_move[s_int] = None
-                    elif a == self.layout.a_freeze:
-                        n_freeze_move += 1
-                        if loop_pen > 0 and self._slot_freezes[s_int] >= 1:
-                            loop_penalties[s_int] = -loop_pen
-                            n_loop_penalized += 1
-                        self._slot_freezes[s_int] += 1
-                        self._slot_prev_move[s_int] = None
-                    elif self.layout.a_move <= a < self.layout.n_actions:
-                        n_freeze_move += 1
-                        f_pos, t_pos = divmod(a - self.layout.a_move, self.layout.n_board)
-                        is_ping_pong = self._slot_prev_move[s_int] == (t_pos, f_pos)
-                        if loop_pen > 0 and (self._slot_moves[s_int] >= 2 or is_ping_pong):
-                            loop_penalties[s_int] = -loop_pen
-                            n_loop_penalized += 1
-                        self._slot_moves[s_int] += 1
-                        self._slot_prev_move[s_int] = (f_pos, t_pos)
-                    else:
-                        self._slot_prev_move[s_int] = None
-                self.buffer.add_step(
-                    l_idx,
-                    obs["features"][l_idx],
-                    obs["cards"][l_idx],
-                    obs["action_mask"][l_idx],
-                    act_np,
-                    lp_t.cpu().numpy(),
-                    val_t.cpu().numpy(),
-                )
-
-            # 2) PFSP opponent slots (historical snapshot policy)
-            o_idx = np.flatnonzero(ready & self.opp_slot_mask)
-            if o_idx.size > 0 and self.cfg.ppo.pressure_opponents:
-                games = {}
-                active_anchors = self.anchor_slot_mask[o_idx] if self.cfg.ppo.anchor_opponent else np.zeros_like(o_idx, dtype=bool)
-                for slot in o_idx[~active_anchors]:
-                    game_index, seat = self.env.slot(int(slot))
-                    if game_index not in games:
-                        games[game_index] = self.env.game(game_index)
-                    profile = "tempo" if (self.cfg.ppo.anchor_opponent or seat % 2) else "economy"
-                    actions[slot] = pressure_action(
-                        games[game_index], seat, obs["action_mask"][slot], self.layout, profile
-                    )
-                o_idx = o_idx[active_anchors]
-            if o_idx.size > 0:
-                f_t = torch.from_numpy(obs["features"][o_idx]).to(self.device)
-                c_t = torch.from_numpy(obs["cards"][o_idx]).to(self.device)
-                m_t = torch.from_numpy(obs["action_mask"][o_idx]).to(self.device)
-                with torch.autocast(device_type=self.device.type, dtype=self.amp_dtype, enabled=self.use_bf16):
-                    o_act, _, _, _ = opp_model.act(f_t, c_t, m_t, deterministic=False)
-                actions[o_idx] = o_act.cpu().numpy()
-
-            rewards, dones, info = self.env.step(actions)
-            adj_rewards = rewards.astype(np.float32, copy=True)
-            adj_rewards[self.learner_slot_mask] += loop_penalties[self.learner_slot_mask]
-            self.buffer.apply_outcomes(
-                self.learner_slot_mask & remaining,
-                adj_rewards,
-                dones,
-                info["placement"],
-                require_placement=complete,
-            )
-            for s_done in np.flatnonzero(dones):
-                sd = int(s_done)
-                self._slot_freezes[sd] = 0
-                self._slot_moves[sd] = 0
-                self._slot_prev_move[sd] = None
-
-            # Track opponent placements for PFSP winrate update
-            o_done = np.flatnonzero(dones & self.opp_slot_mask & remaining)
-            for s in o_done:
-                pl = int(info["placement"][s])
-                if 1 <= pl <= 8:
-                    opp_placements.append(pl)
-
+            remaining = np.ones(self.env.n_slots, dtype=bool)
+            cohort_learner_start = len(self.buffer.completed_placements)
+            cohort_pfsp_places: list[int] = []
+            rollout_seed = None
             if complete:
-                remaining &= ~dones
-                if not remaining.any():
-                    break
-            obs = self.env.observe()
+                seed_key = (
+                    [self.cfg.ppo.seed, self.iteration]
+                    if target_steps == 0
+                    else [self.cfg.ppo.seed, self.iteration, cohort_idx]
+                )
+                seeds = np.random.SeedSequence(seed_key).generate_state(2)
+                rollout_seed = int(seeds[0])
+                if first_rollout_seed is None:
+                    first_rollout_seed = rollout_seed
+                self.env = self._new_env(rollout_seed)
+                torch.manual_seed(int(seeds[1]))
+                self._slot_freezes.fill(0)
+                self._slot_moves.fill(0)
+                self._slot_prev_move[:] = [None] * self.env.n_slots
 
-        if complete and remaining.any():
-            raise RuntimeError("Complete-episode batch reached its step limit before all games ended")
-        if complete and self.buffer.orphan_terminals:
-            raise RuntimeError("Complete-episode batch lost terminal attribution")
+            obs = self.env.observe()
+            for _ in range(self.cfg.ppo.rollout_steps):
+                ready = obs["ready"] & remaining
+                # Reopened games still need legal actions until the last original game finishes.
+                actions = obs["action_mask"].argmax(axis=1)
+                loop_penalties = np.zeros(self.env.n_slots, dtype=np.float32)
+
+                # 1) Learner slots
+                l_idx = np.flatnonzero(ready & self.learner_slot_mask)
+                if l_idx.size > 0:
+                    f_t = torch.from_numpy(obs["features"][l_idx]).to(self.device)
+                    c_t = torch.from_numpy(obs["cards"][l_idx]).to(self.device)
+                    m_t = torch.from_numpy(obs["action_mask"][l_idx]).to(self.device)
+                    with torch.autocast(device_type=self.device.type, dtype=self.amp_dtype, enabled=self.use_bf16):
+                        act_t, lp_t, val_t, _ = self.model_exec.act(f_t, c_t, m_t, deterministic=False)
+                    act_np = act_t.cpu().numpy()
+                    actions[l_idx] = act_np
+                    for idx_i, s_raw in enumerate(l_idx):
+                        s_int = int(s_raw)
+                        a = int(act_np[idx_i])
+                        n_learner_acts += 1
+                        if a == self.layout.a_end:
+                            self._slot_freezes[s_int] = 0
+                            self._slot_moves[s_int] = 0
+                            self._slot_prev_move[s_int] = None
+                        elif a == self.layout.a_freeze:
+                            n_freeze_move += 1
+                            if loop_pen > 0 and self._slot_freezes[s_int] >= 1:
+                                loop_penalties[s_int] = -loop_pen
+                                n_loop_penalized += 1
+                            self._slot_freezes[s_int] += 1
+                            self._slot_prev_move[s_int] = None
+                        elif self.layout.a_move <= a < self.layout.n_actions:
+                            n_freeze_move += 1
+                            f_pos, t_pos = divmod(a - self.layout.a_move, self.layout.n_board)
+                            is_ping_pong = self._slot_prev_move[s_int] == (t_pos, f_pos)
+                            if loop_pen > 0 and (self._slot_moves[s_int] >= 2 or is_ping_pong):
+                                loop_penalties[s_int] = -loop_pen
+                                n_loop_penalized += 1
+                            self._slot_moves[s_int] += 1
+                            self._slot_prev_move[s_int] = (f_pos, t_pos)
+                        else:
+                            self._slot_prev_move[s_int] = None
+                    self.buffer.add_step(
+                        l_idx,
+                        obs["features"][l_idx],
+                        obs["cards"][l_idx],
+                        obs["action_mask"][l_idx],
+                        act_np,
+                        lp_t.cpu().numpy(),
+                        val_t.cpu().numpy(),
+                    )
+
+                # 2) Opponent slots
+                if mixed_strong:
+                    # 2a) Frozen anchor seats
+                    a_idx = np.flatnonzero(ready & self.anchor_slot_mask)
+                    if a_idx.size > 0 and self.anchor_model is not None:
+                        f_t = torch.from_numpy(obs["features"][a_idx]).to(self.device)
+                        c_t = torch.from_numpy(obs["cards"][a_idx]).to(self.device)
+                        m_t = torch.from_numpy(obs["action_mask"][a_idx]).to(self.device)
+                        with torch.autocast(device_type=self.device.type, dtype=self.amp_dtype, enabled=self.use_bf16):
+                            a_act, _, _, _ = self.anchor_model.act(f_t, c_t, m_t, deterministic=False)
+                        actions[a_idx] = a_act.cpu().numpy()
+
+                    # 2b) Fast calibrated curve seats (zero-JSON NumPy; pending choices delegated to PFSP net)
+                    c_idx = np.flatnonzero(ready & self.curve_slot_mask)
+                    fallback_pfsp: list[int] = []
+                    for slot in c_idx:
+                        s_int = int(slot)
+                        prof = curve_profiles[(s_int + cohort_idx) % len(curve_profiles)]
+                        act_fast = fast_pressure_action(
+                            obs["features"][s_int],
+                            obs["action_mask"][s_int],
+                            self.layout,
+                            prof,
+                            tiers=self.calibrated_tiers,
+                        )
+                        if act_fast is None:
+                            fallback_pfsp.append(s_int)
+                        else:
+                            actions[s_int] = act_fast
+
+                    # 2c) PFSP snapshot seats (+ pending fallbacks from curve seats)
+                    p_idx = np.flatnonzero(ready & self.pfsp_slot_mask)
+                    if fallback_pfsp:
+                        p_idx = np.concatenate([p_idx, np.asarray(fallback_pfsp, dtype=p_idx.dtype)]) if p_idx.size else np.asarray(fallback_pfsp, dtype=np.int64)
+                    if p_idx.size > 0:
+                        f_t = torch.from_numpy(obs["features"][p_idx]).to(self.device)
+                        c_t = torch.from_numpy(obs["cards"][p_idx]).to(self.device)
+                        m_t = torch.from_numpy(obs["action_mask"][p_idx]).to(self.device)
+                        with torch.autocast(device_type=self.device.type, dtype=self.amp_dtype, enabled=self.use_bf16):
+                            p_act, _, _, _ = opp_model.act(f_t, c_t, m_t, deterministic=False)
+                        actions[p_idx] = p_act.cpu().numpy()
+                else:
+                    o_idx = np.flatnonzero(ready & self.opp_slot_mask)
+                    if o_idx.size > 0 and self.cfg.ppo.pressure_opponents:
+                        games = {}
+                        active_anchors = self.anchor_slot_mask[o_idx] if self.cfg.ppo.anchor_opponent else np.zeros_like(o_idx, dtype=bool)
+                        for slot in o_idx[~active_anchors]:
+                            game_index, seat = self.env.slot(int(slot))
+                            if game_index not in games:
+                                games[game_index] = self.env.game(game_index)
+                            profile = "tempo" if (self.cfg.ppo.anchor_opponent or seat % 2) else "economy"
+                            actions[slot] = pressure_action(
+                                games[game_index],
+                                seat,
+                                obs["action_mask"][slot],
+                                self.layout,
+                                profile,
+                                tiers=self.calibrated_tiers,
+                            )
+                        o_idx = o_idx[active_anchors]
+                    if o_idx.size > 0:
+                        f_t = torch.from_numpy(obs["features"][o_idx]).to(self.device)
+                        c_t = torch.from_numpy(obs["cards"][o_idx]).to(self.device)
+                        m_t = torch.from_numpy(obs["action_mask"][o_idx]).to(self.device)
+                        with torch.autocast(device_type=self.device.type, dtype=self.amp_dtype, enabled=self.use_bf16):
+                            o_act, _, _, _ = opp_model.act(f_t, c_t, m_t, deterministic=False)
+                        actions[o_idx] = o_act.cpu().numpy()
+
+                rewards, dones, info = self.env.step(actions)
+                adj_rewards = rewards.astype(np.float32, copy=True)
+                adj_rewards[self.learner_slot_mask] += loop_penalties[self.learner_slot_mask]
+                self.buffer.apply_outcomes(
+                    self.learner_slot_mask & remaining,
+                    adj_rewards,
+                    dones,
+                    info["placement"],
+                    require_placement=complete,
+                )
+                for s_done in np.flatnonzero(dones):
+                    sd = int(s_done)
+                    self._slot_freezes[sd] = 0
+                    self._slot_moves[sd] = 0
+                    self._slot_prev_move[sd] = None
+
+                # Track opponent placements for PFSP winrate update
+                o_mask_track = self.pfsp_slot_mask if mixed_strong else self.opp_slot_mask
+                o_done = np.flatnonzero(dones & o_mask_track & remaining)
+                for s in o_done:
+                    pl = int(info["placement"][s])
+                    if 1 <= pl <= 8:
+                        opp_placements.append(pl)
+                        cohort_pfsp_places.append(pl)
+
+                if complete:
+                    remaining &= ~dones
+                    if not remaining.any():
+                        break
+                obs = self.env.observe()
+
+            if complete and remaining.any():
+                raise RuntimeError("Complete-episode batch reached its step limit before all games ended")
+            if complete and self.buffer.orphan_terminals:
+                raise RuntimeError("Complete-episode batch lost terminal attribution")
+
+            if pfsp_id and cohort_pfsp_places:
+                cohort_l_places = self.buffer.completed_placements[cohort_learner_start:]
+                if cohort_l_places:
+                    pfsp_results.append((pfsp_id, cohort_l_places, cohort_pfsp_places))
+
+            if target_steps <= 0 or self.buffer.n_transitions >= target_steps or self._stop_requested:
+                break
 
         # Bootstrap remaining open learner trajectories with final V(s)
         bootstrap: dict[int, float] = {}
@@ -353,22 +477,45 @@ class PPOTrainer:
         elapsed = max(1e-6, time.perf_counter() - t0)
         l_places = self.buffer.completed_placements
         l_avg = float(np.mean(l_places)) if l_places else 0.0
-        o_avg = float(np.mean(opp_placements)) if opp_placements else 4.5
-        if l_places and opp_placements and not self.cfg.ppo.pressure_opponents:
-            self.league.record_result(opp_id, l_avg, o_avg)
+        for snap_id, c_l, c_o in pfsp_results:
+            if not self.cfg.ppo.pressure_opponents or mixed_strong:
+                self.league.record_result(snap_id, float(np.mean(c_l)), float(np.mean(c_o)))
+
+        n_g = max(1, self.cfg.ppo.n_games)
+        seat_mix = {
+            "learner": int(self.learner_slot_mask.sum()) // n_g,
+            "anchor": int(self.anchor_slot_mask.sum()) // n_g if (mixed_strong or self.cfg.ppo.anchor_opponent) else 0,
+            "pfsp": (
+                int(self.pfsp_slot_mask.sum()) // n_g
+                if mixed_strong
+                else (0 if self.cfg.ppo.pressure_opponents else int(self.opp_slot_mask.sum()) // n_g)
+            ),
+            "curve": (
+                int(self.curve_slot_mask.sum()) // n_g
+                if mixed_strong
+                else (
+                    (int(self.opp_slot_mask.sum()) - (int(self.anchor_slot_mask.sum()) if self.cfg.ppo.anchor_opponent else 0)) // n_g
+                    if self.cfg.ppo.pressure_opponents
+                    else 0
+                )
+            ),
+            "native_bot": max(0, 8 - len(self.controlled)),
+        }
 
         stats = {
             "rollout_s": round(elapsed, 3),
             "n_samples": int(batch.actions.shape[0]) if batch is not None else 0,
             "steps_per_sec": round((batch.actions.shape[0] if batch is not None else 0) / elapsed, 1),
             "episodes_done": len(l_places),
+            "cohorts_collected": cohorts_collected,
+            "seat_mix": seat_mix,
             "train_avg_place": round(l_avg, 3) if l_places else None,
             "train_first_rate": round(float(np.mean([p == 1 for p in l_places])), 4) if l_places else None,
             "train_top4_rate": round(float(np.mean([p <= 4 for p in l_places])), 4) if l_places else None,
             "freeze_move_frac": round(n_freeze_move / max(1, n_learner_acts), 4),
             "loop_frac": round(n_loop_penalized / max(1, n_learner_acts), 4),
-            "opponent_id": opp_id,
-            "rollout_seed": rollout_seed,
+            "opponent_id": last_opp_id,
+            "rollout_seed": first_rollout_seed,
             "orphan_terminals": self.buffer.orphan_terminals,
             "truncated_episodes": self.buffer.truncated_episodes,
         }
@@ -428,15 +575,16 @@ class PPOTrainer:
                     - self.cfg.ppo.ent_coef * ent_mean
                 )
 
-                # Optional KL Anchor to previous stage checkpoint
+                # Optional KL Anchor to previous stage checkpoint (with paper-aligned release schedule)
                 akl_val = 0.0
-                if self.anchor_model is not None and self.cfg.ppo.kl_anchor_coef > 0:
+                eff_kl = self._effective_kl_coef()
+                if self.anchor_model is not None and eff_kl > 0:
                     with torch.no_grad():
                         ref_logits, _, _ = self.anchor_model(f, c, m)
                     p_new = F.log_softmax(logits, dim=-1)
                     p_ref = F.softmax(ref_logits, dim=-1)
                     kl = F.kl_div(p_new, p_ref, reduction="batchmean")
-                    loss = loss + self.cfg.ppo.kl_anchor_coef * kl
+                    loss = loss + eff_kl * kl
                     akl_val = float(kl.item())
 
                 group_start = start // (mb * accum) * (mb * accum)
@@ -472,6 +620,7 @@ class PPOTrainer:
             "entropy": round(float(np.mean(entropies)), 4),
             "approx_kl": round(float(np.mean(approx_kls)), 5),
             "anchor_kl": round(float(np.mean(anchor_kls)), 5),
+            "effective_kl_coef": round(self._effective_kl_coef(), 5),
         }
 
     def train(
@@ -503,12 +652,14 @@ class PPOTrainer:
                     raise RuntimeError(f"No valid learner samples in a full cohort: {roll_stats}")
                 continue
 
-            self.total_steps += int(batch.actions.shape[0])
             t_upd = time.perf_counter()
             upd_stats = self._ppo_update(batch)
             upd_s = round(time.perf_counter() - t_upd, 3)
+            self.total_steps += int(batch.actions.shape[0])
 
-            if self.iteration % self.cfg.ppo.snapshot_interval == 0 and not self.cfg.ppo.pressure_opponents:
+            if self.iteration % self.cfg.ppo.snapshot_interval == 0 and (
+                not self.cfg.ppo.pressure_opponents or self.cfg.ppo.opponent_mix == "mixed_strong"
+            ):
                 self.league.add_snapshot(self.model, self.iteration)
 
             record = {
@@ -538,7 +689,7 @@ class PPOTrainer:
                 record["eval_avg_place"] = ev["avg_place"]
                 record["eval_top4_rate"] = ev["top4_rate"]
                 record["eval_first_rate"] = ev["first_rate"]
-                if ev["avg_place"] < self.best_eval_place:
+                if self.cfg.ppo.update_best_from_eval and ev["avg_place"] < self.best_eval_place:
                     self.best_eval_place = float(ev["avg_place"])
                     record["best_eval_place"] = round(self.best_eval_place, 3)
                     save_checkpoint(

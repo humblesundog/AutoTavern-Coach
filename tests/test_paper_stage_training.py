@@ -1,0 +1,215 @@
+"""Tests for paper-aligned PPO batch accumulation, KL release, high-MMR calibration, and search rerank."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+import taverngym
+import torch
+
+from training.coach.advisor import CoachAdvisor, analyze_snapshot_state
+from training.config import get_preset
+from training.data.obs_parser import ObsLayout
+from training.models.checkpoint import save_checkpoint
+from training.rl.ppo_trainer import PPOTrainer
+from training.rl.pressure import build_calibration_from_sources, fast_pressure_action, load_opponent_calibration
+
+
+def test_paper_stage_presets_match_paper_hyperparameters():
+    for name in ("rtx4060_paper_stage", "colab_l4_paper_stage"):
+        cfg = get_preset(name)
+        p = cfg.ppo
+        assert p.complete_episode_batches is True
+        assert p.target_batch_steps >= 65536
+        assert p.opponent_mix == "mixed_strong"
+        assert p.controlled_seats == 8
+        assert p.gamma == pytest.approx(1.0)
+        assert p.gae_lambda == pytest.approx(0.995)
+        assert p.ppo_epochs == 1
+        assert p.minibatch_size * p.grad_accum_steps == 8192
+        assert p.lr == pytest.approx(6e-6)
+        assert p.min_lr == pytest.approx(5e-6)
+        assert p.placement_coef == pytest.approx(0.1)
+        assert p.ent_coef == pytest.approx(0.002)
+        assert p.vf_coef == pytest.approx(0.5)
+        assert p.kl_anchor_coef == pytest.approx(0.1)
+        assert p.kl_anchor_steps > 0
+        assert p.update_best_from_eval is False
+
+
+def test_target_batch_steps_multi_cohort_and_kl_release(tmp_path):
+    cfg = get_preset("smoke")
+    cfg.device = "cpu"
+    cfg.ppo.run_dir = str(tmp_path / "seed_ckpt")
+    anchor_trainer = PPOTrainer(cfg, card_cache_path=tmp_path / "cards.pt")
+    anchor_path = tmp_path / "anchor.pt"
+    save_checkpoint(anchor_path, anchor_trainer.model, train_cfg=cfg, iteration=0, total_steps=0)
+
+    def make_trainer(run_name: str) -> PPOTrainer:
+        c = get_preset("smoke")
+        c.device = "cpu"
+        c.ppo.run_dir = str(tmp_path / run_name)
+        c.ppo.n_games = 1
+        c.ppo.threads = 2
+        c.ppo.controlled_seats = 8
+        c.ppo.learner_seats = 2
+        c.ppo.rollout_steps = 2048
+        c.ppo.complete_episode_batches = True
+        c.ppo.target_batch_steps = 400
+        c.ppo.opponent_mix = "mixed_strong"
+        c.ppo.gamma = 1.0
+        c.ppo.gae_lambda = 0.995
+        c.ppo.ppo_epochs = 1
+        c.ppo.kl_anchor_coef = 0.1
+        c.ppo.kl_anchor_steps = 300
+        c.ppo.total_iterations = 2
+        c.ppo.eval_interval = 0
+        c.ppo.save_interval = 1
+        c.ppo.snapshot_interval = 1
+        return PPOTrainer(c, card_cache_path=tmp_path / "cards.pt", kl_anchor_ckpt=anchor_path)
+
+    full = make_trainer("full")
+    records = []
+    full.on_metric = records.append
+    summary = full.train(resume=None)
+    assert len(records) == 2
+    assert records[0]["cohorts_collected"] >= 1
+    assert records[0]["n_samples"] >= 400
+    assert records[0]["orphan_terminals"] == 0
+    assert records[0]["truncated_episodes"] == 0
+    assert records[0]["effective_kl_coef"] == pytest.approx(0.1)
+    assert records[1]["effective_kl_coef"] == pytest.approx(0.0)
+    assert summary["total_steps"] >= 800
+
+    # Verify interrupted resume matches uninterrupted run identically
+    make_trainer("resumed").train(max_iterations=1, resume=None)
+    resumed = make_trainer("resumed")
+    res_summary = resumed.train(resume="auto")
+    assert res_summary["total_steps"] == summary["total_steps"]
+    for k, tensor in resumed.model.state_dict().items():
+        torch.testing.assert_close(tensor, full.model.state_dict()[k], rtol=0, atol=0)
+
+
+def test_calibration_excludes_holdout_and_fast_pressure_is_legal(tmp_path):
+    video = tmp_path / "video.jsonl"
+    rows = [
+        # Holdout rows with extreme fake turn=19 must be ignored
+        {"split": "holdout", "kind": "upgrade", "turn": 19, "tier_before": 1, "tier_after": 2},
+        {"split": "holdout", "kind": "upgrade", "turn": 19, "tier_before": 1, "tier_after": 2},
+        {"split": "holdout", "kind": "upgrade", "turn": 19, "tier_before": 1, "tier_after": 2},
+        # Train rows calibrate tier 2 around turn 2-3 and tier 3 around turn 4-6
+        {"split": "train", "kind": "upgrade", "turn": 2, "tier_before": 1, "tier_after": 2},
+        {"split": "train", "kind": "upgrade", "turn": 2, "tier_before": 1, "tier_after": 2},
+        {"split": "train", "kind": "upgrade", "turn": 3, "tier_before": 1, "tier_after": 2},
+        {"split": "train", "kind": "upgrade", "turn": 4, "tier_before": 2, "tier_after": 3},
+        {"split": "train", "kind": "upgrade", "turn": 5, "tier_before": 2, "tier_after": 3},
+        {"split": "train", "kind": "upgrade", "turn": 6, "tier_before": 2, "tier_after": 3},
+    ]
+    video.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+    opp_lib = tmp_path / "opps.jsonl"
+    opp_rows = [
+        {"turn": 7, "observed_turn": 7, "observation_source": "combat_log", "tier": 4, "board": [{"atk": 12, "hp": 14}]},
+        {"turn": 7, "observed_turn": 4, "observation_source": "combat_log", "tier": 6, "board": [{"atk": 99, "hp": 99}]},  # stale, ignored
+    ]
+    opp_lib.write_text("\n".join(json.dumps(r) for r in opp_rows) + "\n", encoding="utf-8")
+
+    out_path = tmp_path / "cal.json"
+    summary = build_calibration_from_sources([video], [opp_lib], out_path)
+    assert summary["provenance"]["video_train_rows_used"] == 6
+    assert summary["provenance"]["video_non_train_rows_skipped"] == 3
+    assert summary["provenance"]["opponent_combat_rows_used"] == 1
+    loaded = load_opponent_calibration(out_path)
+    assert loaded["scaling"][2] <= loaded["economy"][2] <= loaded["tempo"][2] <= 3
+    assert loaded["scaling"][3] <= loaded["economy"][3] <= loaded["tempo"][3] <= 6
+
+    # Smoke fast_pressure_action directly on a live BatchEnv observation
+    layout = ObsLayout.from_engine()
+    env = taverngym.BatchEnv(n_games=2, seed=77, controlled=(0,), threads=2)
+    for _ in range(40):
+        obs = env.observe()
+        acts = obs["action_mask"].argmax(axis=1)
+        for s in np.flatnonzero(obs["ready"]):
+            a = fast_pressure_action(obs["features"][s], obs["action_mask"][s], layout, "economy", tiers=loaded)
+            if a is not None:
+                assert obs["action_mask"][s, a], f"fast_pressure_action picked illegal action {a}"
+                acts[s] = a
+        env.step(acts)
+
+
+def test_search_rerank_hero_select_and_timewarp_preserves_legality(tmp_path):
+    cfg = get_preset("smoke")
+    cfg.device = "cpu"
+    cfg.ppo.run_dir = str(tmp_path / "smoke_adv")
+    trainer = PPOTrainer(cfg, card_cache_path=tmp_path / "cards.pt")
+    ckpt_path = tmp_path / "smoke.pt"
+    save_checkpoint(ckpt_path, trainer.model, train_cfg=cfg, iteration=1, total_steps=10)
+    advisor = CoachAdvisor(ckpt_path, device="cpu")
+
+    hero_snap = {
+        "turn": 1,
+        "phase": "hero_select",
+        "pending_choice": {
+            "type": "MULLIGAN",
+            "complete": True,
+            "count_min": 1,
+            "count_max": 1,
+            "options": [
+                {"card_id": "BG37_HERO_301"},
+                {"card_id": "BG34_HERO_000"},
+                {"card_id": "BG32_HERO_002"},
+                {"card_id": "TB_BaconShop_HERO_34"},
+            ],
+        },
+    }
+    res_hero = analyze_snapshot_state(advisor, hero_snap, search_budget_ms=500)
+    adv_hero = res_hero["advice"]
+    assert adv_hero.get("search_used") is True
+    assert len(adv_hero["recommendations"]) == 4
+    assert "search_expected_placement" in adv_hero["recommendations"][0]
+
+    tw_snap = {
+        "phase": "timewarp",
+        "turn": 6,
+        "tier": 3,
+        "gold": 0,
+        "chronum": 2,
+        "recruit_gold": 9,
+        "pending_choice": {
+            "type": "GENERAL",
+            "source": "BG34_BlackMarket",
+            "complete": True,
+            "count_min": 1,
+            "count_max": 1,
+            "options": [
+                {"card_id": "BG37_HeroPowerSpell_003"},
+                {"card_id": "BG37_Giant_806"},
+                {"card_id": "BG34_Treasure_609"},
+                {"card_id": "BG37_Giant_522"},
+            ],
+        },
+    }
+    res_tw = analyze_snapshot_state(advisor, tw_snap, search_budget_ms=500)
+    adv_tw = res_tw["advice"]
+    assert adv_tw.get("search_used") is True
+    layout = ObsLayout.from_engine()
+    allowed_tw = set(range(layout.a_choose, layout.a_choose + 4))
+    assert all(r["action"] in allowed_tw for r in adv_tw["recommendations"])
+
+
+def test_deepseek_dry_run_ppo_paper_audit():
+    root = Path(__file__).resolve().parents[1]
+    proc = subprocess.run(
+        [sys.executable, str(root / "scripts/deepseek_t04_review.py"), "ppo-paper-audit", "--dry-run"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    data = json.loads(proc.stdout)
+    assert data["job"] == "ppo-paper-audit"
+    assert data["input_bytes"] < 160_000

@@ -444,6 +444,7 @@ def analyze_snapshot_state(
     combat_sims: int = 256,
     pos_sims: int = 192,
     positioning_sink: Callable[[Callable[[], dict]], None] | None = None,
+    search_budget_ms: int = 0,
 ) -> dict[str, Any]:
     """Phase-aware, slot-preserving live snapshot analysis shared by Desktop and FastAPI."""
     phase = str(snapshot.get("phase") or "recruit").strip().lower()
@@ -512,6 +513,14 @@ def analyze_snapshot_state(
         count = len(snapshot["pending_choice"]["options"])
         allowed = set(range(layout["A_CHOOSE"], layout["A_CHOOSE"] + count))
         rec = advisor.recommend(g, top_k=5, allowed_actions=allowed, include_combat=False)
+        if search_budget_ms > 0 and slot_map["choice_kind"] in ("hero_select", "timewarp"):
+            rec = advisor.search_rerank(
+                g,
+                rec,
+                seat=0,
+                choice_kind=slot_map["choice_kind"],
+                time_budget_ms=search_budget_ms,
+            )
         return {"game_view": game_view, "advice": rec, "positioning": None}
 
     if phase in ("hero_select", "timewarp") or any(
@@ -552,6 +561,15 @@ def analyze_snapshot_state(
         allowed_actions=allowed, include_combat=can_simulate, detailed_combat=live,
         client_only_actions=slot_map.get("client_only_actions"),
     )
+    if search_budget_ms > 0 and advisor.has_model:
+        rec = advisor.search_rerank(
+            g,
+            rec,
+            seat=0,
+            choice_kind=None,
+            time_budget_ms=search_budget_ms,
+            client_only_actions=slot_map.get("client_only_actions"),
+        )
     remapped = _remap_recommendation_slots(rec.get("recommendations", []), slot_map)
     recs = [_resolve_recommended_target(advisor, item, slot_map) for item in remapped]
     rec["recommendations"] = [item for item in recs if item is not None]
@@ -1433,3 +1451,143 @@ class CoachAdvisor:
             "recommendations": candidates[:top_k],
             "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
         }
+
+    def _eval_value_and_placement(self, g: taverngym.Game, seat: int = 0) -> tuple[float, float]:
+        """Evaluate a Game state with the loaded RL model's value and 8-way placement heads."""
+        f_b, c_b = g.observe(seat)
+        f_np = np.frombuffer(f_b, dtype="<f4").copy()
+        c_np = np.frombuffer(c_b, dtype="<i4").copy()
+        mask = np.frombuffer(g.legal_mask(seat), dtype=np.uint8).astype(bool)
+        _, val_f, pl_np = self.infer(f_np, c_np, mask)
+        p_shift = pl_np - np.max(pl_np)
+        pl_probs = np.exp(p_shift)
+        pl_probs /= np.sum(pl_probs)
+        exp_place = float(np.sum(pl_probs * np.arange(1, 9)))
+        return float(val_f), exp_place
+
+    def search_rerank(
+        self,
+        g: taverngym.Game,
+        rec: dict[str, Any],
+        *,
+        seat: int = 0,
+        choice_kind: str | None = None,
+        time_budget_ms: int = 450,
+        max_candidates: int = 4,
+        client_only_actions: set[int] | None = None,
+    ) -> dict[str, Any]:
+        """Bounded inference-time lookahead over already-verified legal Top-K candidates.
+
+        Never introduces actions outside `rec["recommendations"]`. Evaluates Hero Select
+        (post-selection Turn-1 value/placement), Timewarp (full-visit value/placement), and
+        close recruit forks (when Top-1 and Top-2 probabilities are within 0.35).
+        """
+        recs = list(rec.get("recommendations") or [])
+        if not self.has_model or len(recs) < 2 or time_budget_ms <= 0:
+            return rec
+        if choice_kind is None:
+            p0 = float(recs[0].get("prob") or 0.0)
+            p1 = float(recs[1].get("prob") or 0.0)
+            if p0 - p1 >= 0.35:
+                return rec
+
+        t0 = time.perf_counter()
+        deadline = t0 + max(0.05, time_budget_ms / 1000.0)
+        layout = dict(taverngym.layout())
+        move_start = layout["A_MOVE"]
+        skip_actions = set(client_only_actions or ())
+        pool = recs[:max_candidates]
+        tail = recs[max_candidates:]
+        scored: list[tuple[float, int, dict[str, Any]]] = []
+        evaluated = 0
+
+        for idx, item in enumerate(pool):
+            action = int(item["action"])
+            prior_prob = float(item.get("prob") or 0.0)
+            prior_term = 0.15 * float(np.log(max(prior_prob, 1e-6)))
+            if action in skip_actions or time.perf_counter() >= deadline:
+                scored.append((-1e6 + prior_prob, idx, item))
+                continue
+            branch = g.copy()
+            try:
+                if not branch.legal_mask(seat)[action]:
+                    scored.append((-1e6 + prior_prob, idx, item))
+                    continue
+                branch.step(seat, action)
+                start_turn = branch.turn
+                if choice_kind == "hero_select":
+                    # Advance bots through hero select to evaluate the resulting Turn-1 state
+                    for _ in range(64):
+                        if branch.is_over() or branch.needs_action(seat):
+                            break
+                        acted = False
+                        for p in range(branch.num_players):
+                            if p != seat and branch.needs_action(p):
+                                branch.step(p, branch.bot_action(p))
+                                acted = True
+                        if not acted:
+                            break
+                elif choice_kind == "timewarp":
+                    # Finish remaining Chronum / nested choices greedily under the policy
+                    for _ in range(8):
+                        if branch.is_over() or branch.turn != start_turn or not branch.needs_action(seat):
+                            break
+                        v_b = json.loads(branch.view(seat))
+                        if not v_b["me"].get("pending"):
+                            break
+                        m_b = np.frombuffer(branch.legal_mask(seat), dtype=np.uint8).astype(bool)
+                        legal_b = np.flatnonzero(m_b)
+                        if legal_b.size == 0:
+                            break
+                        f_b, c_b = branch.observe(seat)
+                        logits_b, _, _ = self.infer(
+                            np.frombuffer(f_b, dtype="<f4").copy(),
+                            np.frombuffer(c_b, dtype="<i4").copy(),
+                            m_b,
+                        )
+                        branch.step(seat, int(legal_b[int(np.argmax(logits_b[legal_b]))]))
+                else:
+                    # 1-2 greedy follow-up recruit steps (non-move) to capture combo/buy-play value
+                    for _ in range(2):
+                        if branch.is_over() or branch.turn != start_turn or not branch.needs_action(seat):
+                            break
+                        m_b = np.frombuffer(branch.legal_mask(seat), dtype=np.uint8).astype(bool)
+                        if m_b[:move_start].any():
+                            m_b[move_start:] = False
+                        legal_b = np.flatnonzero(m_b)
+                        if legal_b.size == 0:
+                            break
+                        f_b, c_b = branch.observe(seat)
+                        logits_b, _, _ = self.infer(
+                            np.frombuffer(f_b, dtype="<f4").copy(),
+                            np.frombuffer(c_b, dtype="<i4").copy(),
+                            m_b,
+                        )
+                        next_a = int(legal_b[int(np.argmax(logits_b[legal_b]))])
+                        if next_a == layout["A_END"]:
+                            break
+                        branch.step(seat, next_a)
+
+                val_after, exp_place_after = self._eval_value_and_placement(branch, seat=seat)
+                # Higher value and lower expected placement are better
+                score = 0.5 * val_after - 0.25 * exp_place_after + prior_term
+                enriched_item = {
+                    **item,
+                    "search_expected_placement": round(exp_place_after, 2),
+                    "search_value": round(val_after, 4),
+                    "search_score": round(score, 4),
+                }
+                scored.append((score, idx, enriched_item))
+                evaluated += 1
+            except Exception:
+                scored.append((-1e6 + prior_prob, idx, item))
+
+        if evaluated < 2:
+            return rec
+        scored.sort(key=lambda entry: (-entry[0], entry[1]))
+        out = dict(rec)
+        out["recommendations"] = [entry[2] for entry in scored] + tail
+        out["search_used"] = True
+        out["search_evaluated"] = evaluated
+        out["search_elapsed_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
+        return out

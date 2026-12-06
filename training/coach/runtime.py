@@ -322,7 +322,9 @@ class CoachRuntime:
         return discover_onnx_models(self.anchor)
 
     def _analyze_enriched(self, enriched: dict[str, Any]) -> dict[str, Any]:
-        return analyze_snapshot_state(self.advisor, enriched, combat_sims=256, pos_sims=192)
+        return analyze_snapshot_state(
+            self.advisor, enriched, combat_sims=256, pos_sims=192, search_budget_ms=450
+        )
 
     def reanalyze_latest(self) -> None:
         """Re-run inference on the latest live snapshot after a hot model swap."""
@@ -356,7 +358,9 @@ class CoachRuntime:
                     return
             try:
                 jobs: list[Callable[[], dict]] = []
-                analysis = analyze_snapshot_state(self.advisor, enriched, positioning_sink=jobs.append)
+                analysis = analyze_snapshot_state(
+                    self.advisor, enriched, positioning_sink=jobs.append, search_budget_ms=450
+                )
                 payload = {"snapshot": enriched, "analysis": analysis, "updated_at": time.time()}
                 with self._lock:
                     if gen != self._watch_gen:

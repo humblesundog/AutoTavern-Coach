@@ -1,0 +1,44 @@
+"""Build high-MMR opponent curve calibration JSON from train-split video annotations and real combat logs."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+from training.rl.pressure import build_calibration_from_sources
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument(
+        "--video",
+        type=Path,
+        action="append",
+        default=[],
+        help="Compiled or raw video_decisions JSONL file(s); strictly reads split=='train' only.",
+    )
+    ap.add_argument(
+        "--opponent-library",
+        type=Path,
+        action="append",
+        default=[],
+        help="Combat-observed real opponent JSONL file(s) (e.g. runs/strategy_37_2/opponents_observed_v3.jsonl).",
+    )
+    ap.add_argument(
+        "--output",
+        type=Path,
+        required=True,
+        help="Output JSON path passed to training.scripts.train --opponent-calibration.",
+    )
+    args = ap.parse_args()
+    summary = build_calibration_from_sources(
+        video_jsonl_paths=args.video,
+        opponent_library_paths=args.opponent_library,
+        output_path=args.output,
+    )
+    print(json.dumps(summary, indent=2, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()

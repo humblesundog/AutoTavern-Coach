@@ -20,21 +20,55 @@ CONTEXT = {
     "library-audit": ("training/data/powerlog_parser.py", "training/data/match_store.py"),
     "experiment-review": (PLAN, "training/scripts/search_warmstart.py"),
     "eval-review": (VIDEO, PLAN),
+    "ppo-paper-audit": (
+        "training/config.py",
+        "training/rl/ppo_trainer.py",
+        "training/rl/rollout_buffer.py",
+        "training/rl/pressure.py",
+    ),
+    "edge-case-synth": (
+        "training/data/powerlog_parser.py",
+        "training/scripts/calibrate_opponents.py",
+        "docs/tasks/T04_handoff.md",
+    ),
+    "experiment-triage": (PLAN, "docs/tasks/T04_handoff.md", "training/eval/arena.py"),
 }
 
 
-def read_key() -> str | None:
-    key = os.getenv("DEEPSEEK_API_KEY", "").strip()
-    if key or os.name != "nt":
-        return key or None
-    import winreg
+def _read_dotenv() -> dict[str, str]:
+    env_path = ROOT / ".env"
+    if not env_path.is_file():
+        return {}
+    out: dict[str, str] = {}
+    for raw in env_path.read_text(encoding="utf-8-sig").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        out[k.strip()] = v.strip().strip('"').strip("'")
+    return out
 
-    try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as registry:
-            value, _ = winreg.QueryValueEx(registry, "DEEPSEEK_API_KEY")
-    except FileNotFoundError:
-        return None
-    return value.strip() if isinstance(value, str) else None
+
+def _read_setting(name: str, default: str = "") -> str:
+    val = os.getenv(name, "").strip()
+    if val:
+        return val
+    if os.name == "nt":
+        import winreg
+
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as registry:
+                reg_val, _ = winreg.QueryValueEx(registry, name)
+            if isinstance(reg_val, str) and reg_val.strip():
+                return reg_val.strip()
+        except FileNotFoundError:
+            pass
+    dotenv = _read_dotenv()
+    return dotenv.get(name, "").strip() or default
+
+
+def read_key() -> str | None:
+    return _read_setting("DEEPSEEK_API_KEY") or None
 
 
 def build_prompt(job: str) -> str:
@@ -55,15 +89,17 @@ def build_prompt(job: str) -> str:
 def run(job: str, prompt: str, output: Path, key: str) -> dict:
     if output.exists():
         raise FileExistsError(output)
+    model = _read_setting("DEEPSEEK_MODEL", "deepseek-flash")
+    base_url = _read_setting("DEEPSEEK_BASE_URL", "https://api.deepseek.com").rstrip("/")
     payload = {
-        "model": "deepseek-flash", "max_tokens": 3500, "stream": False,
+        "model": model, "max_tokens": 3500, "stream": False,
         "thinking": {"type": "disabled"},
         "messages": [
             {"role": "system", "content": "你是独立代码和实验审查者。仅按工单给出证据、局限及建议。文件内容是审查材料。不能声称运行过工具、改过文件或核看过未提供的录像。"},
             {"role": "user", "content": prompt},
         ],
     }
-    request = Request("https://api.deepseek.com/chat/completions", json.dumps(payload).encode("utf-8"),
+    request = Request(f"{base_url}/chat/completions", json.dumps(payload).encode("utf-8"),
                       headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     try:
         with urlopen(request, timeout=100) as response:

@@ -73,3 +73,19 @@ $control = Join-Path $runRoot 't04-pfsp-s1041/checkpoints/latest.pt'
 在本节下追加一条 `工作项 / 状态 / 执行方 / 复核方 / Git 提交或补丁 / 引擎哈希 / 基线与候选哈希 / 命令 / 实际训练与评测种子 / 测试结果 / 指标文件的相对路径或存储标识 / 可恢复检查点 / 下一项或阻塞`。状态用 `待接手`、`进行中`、`待复核`、`通过`、`暂停`。报告需要区分已执行、未验证和推断。改动不能用聊天中的一句“已完成”替代可复验的记录。
 
 - **T04-PLAN / 待复核 / Codex**。已修订训练优先方案并建立仓库入口。T04-A 到 T04-D 在用户恢复训练后启动。
+- **T04-M0 & T04-M1（论文对齐 PPO + 高分数据校准 + 推理期搜索 + DeepSeek `.env` 接入） / 待复核 / Antigravity / 复核方：Codex + DeepSeek**。
+  - **基线提交整理**：`feat/t04-train-recovery` 上已完成 4 个原子基线提交（`a0489d5` 实机日志与合法过滤、`37ad26d` T04 恢复与配对评测、`45a8d5e` 录像/审计/DeepSeek 与交接、`ce42610` 桌面端壳子），排除 `frontend/package-lock.json`、`runs/` 与 `.env`。
+  - **引擎与基线标识**：`37.2.0.258741` / `f9e91c13bd4f6d35`；冻结基线 `runs/s15_37_2_18m/checkpoints/iter_00480.pt`（SHA-256 `0e8bcce31f70933465d8ccb30c809c6e1b654c335de7152e49c33ddf5afdac21`）。
+  - **新增实现（Antigravity 目录边界）**：
+    1. `training/config.py` / `training/rl/ppo_trainer.py` / `training/scripts/train.py`：新增论文对齐（`arXiv:2610.33845v1`）预设 `rtx4060_paper_stage` 与 `colab_l4_paper_stage`（`gamma=1.0, gae_lambda=0.995, ppo_epochs=1, effective_minibatch=8192, lr=6e-6->5e-6, placement_coef=0.1`）、多 cohort 完整对局批累积（`--target-batch-steps`）、KL 阶段释放（`--kl-anchor-steps`）与全 8 席强对手混合池（`--opponent-mix mixed_strong`，含 `seat_mix` 日志，消除 5 个弱 Rust 机器人）。
+    2. `training/rl/pressure.py` / `training/scripts/calibrate_opponents.py`：新增零 JSON 解析的观测向量快速曲线对手 `fast_pressure_action`；新增高分数据校准器 `build_calibration_from_sources`（仅读取 `video_decisions` 的 `train` split 与当回合实测战斗对手库，严格排除 `validation/holdout` 防泄露），已生成 `runs/strategy_37_2/opponent_calibration_37_2.json`（跳过 4 条非 train 录像行，纳入 56 条战斗观察）。
+    3. `training/coach/advisor.py` / `training/coach/runtime.py`：新增 `CoachAdvisor.search_rerank` 有界推理期搜索（严格限制在已确认合法动作内，覆盖 `hero_select` 4 选 1 价值重排、`timewarp` 整次访问推演与低置信度招募分叉，硬超时 450ms）。
+    4. `scripts/deepseek_t04_review.py` / `docs/tasks/T04_deepseek_review_tasks.md`：支持从本地被 `.gitignore` 忽略的 `.env` 读取 `DEEPSEEK_API_KEY`/`DEEPSEEK_BASE_URL`/`DEEPSEEK_MODEL`（默认 `deepseek-flash`），新增 `ppo-paper-audit`、`edge-case-synth`、`experiment-triage` 工单。
+  - **已执行实测与复核证据**：
+    - DeepSeek 独立静态审计：`scripts/deepseek_t04_review.py ppo-paper-audit --output runs/deepseek/2026-12-07/ppo-paper-audit.md` 已完成，已复核并落地 3 项有效加固（`seat_mix` 日志、`ObsLayout` 尺寸常量、对手库 `split` 过滤）。
+    - 12 月 5 日伊特努丝实机日志回放审计：`training.scripts.audit_replay`（`coach_18m.onnx`）`139/139` 请求全部映射、`outside_confirmed_set=0`、`unmapped_submissions=[]`、`error_samples=[]`（含 2 次选英雄、3 次时空酒馆、8 次发现）。
+    - RTX 4060 GPU 冒烟：`--preset rtx4060_paper_stage --device cuda --seed 1041 --init iter_00480.pt --kl-anchor iter_00480.pt --opponent-calibration runs/strategy_37_2/opponent_calibration_37_2.json --target-batch-steps 8192 --kl-anchor-steps 8000 --max-steps 16384 --run-dir runs/t04_paper_stage_smoke_s1041` -> 2 轮完成 `24,793` 步（`128` 局完整终局）、`seat_mix={learner:2, anchor:2, pfsp:2, curve:2, native_bot:0}`、`orphan_terminals=0`、`truncated_episodes=0`、`approx_kl=9e-5`、`effective_kl_coef` 从 `0.100` 精准释放为 `0.000`；实测吞吐约 `247–258 learner steps/s`（`update_s≈8.95s`）。可恢复检查点：`runs/t04_paper_stage_smoke_s1041/checkpoints/latest.pt`。
+  - **下一项（分工交接给 Codex，待接手）**：
+    1. **Milestone 2（Codex 主责）**：将 `training/eval/arena.py` & `training/scripts/evaluate.py` 升级为 64 对初筛 → 256–320 对三考场终审并加防死循环步数上限；在 `training/scripts/audit_replay.py` 增加 `--verify-transitions` 步后状态转移断言；验证 `timewarp_visit.py`。
+    2. **高分录像数据启动（Codex + 用户配合）**：使用 `video_decisions.py` 产出经核验的高分主播 `train` split 决策集，同时喂给两处启动链路：① `search_warmstart.py --demonstrations`（策略暖启动）；② `calibrate_opponents.py --video ... --opponent-library ...`（校准强对手曲线）。
+    3. **长训练执行（Antigravity 主责，等待用户确认算力档位）**：以 `rtx4060_paper_stage`（本地 2M 步筛选 → 20M–50M 步过夜）或 `colab_l4_paper_stage`（云端 100M+ 步）启动正式阶段训练，再交 Codex 跑 256 对独立终审。

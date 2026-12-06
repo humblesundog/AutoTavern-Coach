@@ -13,7 +13,10 @@ from pathlib import Path
 import numpy as np
 
 import taverngym
-from tavernbench.tavernbench.engine import reseeded
+try:
+    from tavernbench.tavernbench.engine import reseeded
+except ModuleNotFoundError:
+    from tavernbench.engine import reseeded
 from training.coach.advisor import CoachAdvisor
 from training.data.obs_parser import ObsLayout
 from training.eval.arena import DEFAULT_ACTION_CAPS

@@ -30,9 +30,32 @@ Codex 负责录像读写工具、训练方案、代码修改与最终验收。�
 - 为 32／128 个换座种子对给出复核办法，指出何时要多加独立训练种子或扩大真人样本。影子评估只衡量建议质量，在真人实际使用建议后才衡量名次变化。
 - **验收输出**：指标表、3 个最小验收样例、会导致原有结果被误读的情形。仅依据提供的源码和方案。
 
+## 工单 ppo-paper-audit
+
+- **输入**：`training/config.py`、`training/rl/ppo_trainer.py`、`training/rl/rollout_buffer.py`、`training/rl/pressure.py`。
+- 核查论文对齐预设（`rtx4060_paper_stage` / `colab_l4_paper_stage`）的 5 项实现：
+  1. `target_batch_steps` 多 cohort 完整对局批累积：是否存在跨 cohort 轨迹污染、优势函数归一化异常、或 `complete_episode_batches` 续跑确定性破坏；
+  2. `gamma=1.0, gae_lambda=0.995` 与终局名次奖励的边界计算；
+  3. `kl_anchor_steps` 阶段释放逻辑：检查 `total_steps` 更新顺序、首轮与释放边界是否精准、续跑后是否保持一致；
+  4. `opponent_mix="mixed_strong"` 席位划分、PFSP 胜率回写以及 `fast_pressure_action` 读取 `obs["features"]` 偏移量是否存在越界或语义错位；
+  5. `build_calibration_from_sources` 是否严格排除非 `train` split 防止 holdout 泄露。
+- **验收输出**：按严重级别（P0/P1/P2）列出可复现问题与精确行号/函数名，最多 6 条；无明确代码证据的项标为待验证。
+
+## 工单 edge-case-synth
+
+- **输入**：`training/data/powerlog_parser.py`、`training/scripts/calibrate_opponents.py`、`docs/tasks/T04_handoff.md`。
+- 针对 37.2 高风险实战边界（伊特努丝 45 币解锁前后、时空币与招募币分离、4 选 1 选英雄、高分录像仅 `train` split 校准防泄露）设计 4 条最小合成验收样例，标注触发条件与预期断言。
+- **验收输出**：4 条可直接转写成 pytest 的最小样例，不能声称运行过测试。
+
+## 工单 experiment-triage
+
+- **输入**：`docs/tasks/T04_training_recovery.md`、`docs/tasks/T04_handoff.md`、`training/eval/arena.py`。
+- 审查当前 64/256 对评测统计检验力、训练内评估与独立考场的职责隔离，指出仍可能造成误判的 3 个最高风险点及最小修正建议。
+- **验收输出**：最多 3 条高优先级诊断，仅基于所提供源码与方案。
+
 ## 接入与运行
 
-复核脚本通过 DeepSeek API 发送工单正文和固定的工作区文件清单。它在本地保存回复，实际代码执行与验证由 Codex 完成。Python 标准库即可运行。先用 `--dry-run` 看会传哪些文件，再在本机通过 Windows 用户环境变量配置 `DEEPSEEK_API_KEY`。不要把密钥放进工单、仓库或聊天。
+复核脚本通过 DeepSeek API 发送工单正文和固定的工作区文件清单。它在本地保存回复，实际代码执行与验证由主代理完成。Python 标准库即可运行。密钥按优先级读取：进程环境变量 `DEEPSEEK_API_KEY` → Windows 用户环境变量 → 仓库根目录本地 `.env`（已被 `.gitignore` 严格忽略，严禁提交到 Git）。先用 `--dry-run` 核对文件清单与字节数。
 
 ```powershell
 .venv/Scripts/python.exe scripts/deepseek_t04_review.py video-qa --dry-run

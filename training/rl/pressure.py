@@ -1,25 +1,277 @@
-"""Simulated opponents with distinct economy curves for local training ablations."""
+"""Simulated opponents with distinct economy curves and high-MMR calibration support."""
 
 from __future__ import annotations
 
 from collections import Counter
 import json
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 
 from training.data.obs_parser import ObsLayout
 
 
-# The same profiles are independent of the learner; their turn curves are
-# explicit assumptions until measured human statistics are available.
-_TIERS = {
+# Default curves are explicit baselines until calibrated from verified high-MMR train-split
+# video decisions and real combat-observed opponent logs.
+DEFAULT_TIERS: dict[str, dict[int, int]] = {
     "tempo": {2: 3, 3: 6, 4: 8, 5: 10, 6: 13},
     "economy": {2: 2, 3: 5, 4: 7, 5: 9, 6: 11},
     "scaling": {2: 2, 3: 4, 4: 6, 5: 8, 6: 10},
 }
+_TIERS = DEFAULT_TIERS
 
 
-def pressure_action(game, seat: int, mask: np.ndarray, layout: ObsLayout, profile: str) -> int:
+def load_opponent_calibration(path: str | Path | None) -> dict[str, dict[int, int]]:
+    """Load calibrated tier-upgrade turn curves from JSON, falling back safely to defaults."""
+    tiers = {k: dict(v) for k, v in DEFAULT_TIERS.items()}
+    if not path:
+        return tiers
+    p = Path(path)
+    if not p.is_file():
+        return tiers
+    data = json.loads(p.read_text(encoding="utf-8"))
+    raw_tiers = data.get("tiers") or {}
+    for profile in ("tempo", "economy", "scaling"):
+        if isinstance(raw_tiers.get(profile), dict):
+            for t_str, turn_val in raw_tiers[profile].items():
+                t_int = int(t_str)
+                if 2 <= t_int <= 6:
+                    tiers[profile][t_int] = max(1, int(round(float(turn_val))))
+    return tiers
+
+
+def build_calibration_from_sources(
+    video_jsonl_paths: list[str | Path] | None = None,
+    opponent_library_paths: list[str | Path] | None = None,
+    output_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Calibrate opponent tier-upgrade curves from train-split video records & combat-observed logs.
+
+    Strictly ignores validation/holdout splits in video files so held-out evaluation never leaks
+    into training opponent curves.
+    """
+    tier_turns: dict[int, list[int]] = {t: [] for t in range(2, 7)}
+    turn_board_stats: dict[int, list[float]] = {}
+    video_rows_used = 0
+    video_rows_skipped_split = 0
+    opp_rows_used = 0
+    sources: list[str] = []
+
+    for raw_p in video_jsonl_paths or []:
+        p = Path(raw_p)
+        if not p.is_file():
+            continue
+        sources.append(str(p))
+        for line in p.read_text(encoding="utf-8-sig").splitlines():
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            if row.get("split") != "train":
+                video_rows_skipped_split += 1
+                continue
+            video_rows_used += 1
+            turn = row.get("turn")
+            before = row.get("before") or {}
+            after = row.get("after") or {}
+            t_before = row.get("tier_before", before.get("tier"))
+            t_after = row.get("tier_after", after.get("tier"))
+            if isinstance(turn, int) and turn >= 1:
+                if row.get("kind") == "upgrade" and isinstance(t_after, int) and 2 <= t_after <= 6:
+                    tier_turns[t_after].append(turn)
+                elif isinstance(t_before, int) and 2 <= t_before <= 6:
+                    tier_turns[t_before].append(turn)
+                board = before.get("board") or []
+                if board:
+                    total_stats = sum(int(m.get("atk", 0)) + int(m.get("hp", 0)) for m in board)
+                    turn_board_stats.setdefault(turn, []).append(float(total_stats))
+
+    for raw_p in opponent_library_paths or []:
+        p = Path(raw_p)
+        if not p.is_file():
+            continue
+        sources.append(str(p))
+        for line in p.read_text(encoding="utf-8-sig").splitlines():
+            if not line.strip():
+                continue
+            rec = json.loads(line)
+            if "split" in rec and rec.get("split") != "train":
+                continue
+            turn = int(rec.get("turn", 0))
+            if rec.get("observation_source") != "combat_log" or rec.get("observed_turn") != turn:
+                continue
+            opp_rows_used += 1
+            tier = int(rec.get("tier", 0))
+            if 2 <= tier <= 6 and turn >= 1:
+                tier_turns[tier].append(turn)
+            board = rec.get("board") or []
+            if board and turn >= 1:
+                total_stats = sum(int(m.get("atk", 0)) + int(m.get("hp", 0)) for m in board)
+                turn_board_stats.setdefault(turn, []).append(float(total_stats))
+
+    calibrated: dict[str, dict[int, int]] = {k: dict(v) for k, v in DEFAULT_TIERS.items()}
+    tier_sample_counts: dict[str, int] = {}
+    for tier in range(2, 7):
+        samples = sorted(tier_turns[tier])
+        tier_sample_counts[str(tier)] = len(samples)
+        if len(samples) >= 3:
+            arr = np.asarray(samples, dtype=np.float64)
+            # Fast-leveling (scaling) = 25th pct, balanced (economy) = median, tempo = 75th pct
+            q25, q50, q75 = np.quantile(arr, (0.25, 0.50, 0.75))
+            calibrated["scaling"][tier] = max(tier, int(round(q25)))
+            calibrated["economy"][tier] = max(calibrated["scaling"][tier], int(round(q50)))
+            calibrated["tempo"][tier] = max(calibrated["economy"][tier], int(round(q75)))
+
+    # Enforce monotone upgrade turns across tiers 2..6
+    for profile in ("scaling", "economy", "tempo"):
+        prev = 1
+        for tier in range(2, 7):
+            calibrated[profile][tier] = max(prev + 1, calibrated[profile][tier])
+            prev = calibrated[profile][tier]
+
+    summary = {
+        "tiers": {p: {str(k): v for k, v in d.items()} for p, d in calibrated.items()},
+        "tier_sample_counts": tier_sample_counts,
+        "turn_median_board_stats": {
+            str(t): round(float(np.median(vals)), 1) for t, vals in sorted(turn_board_stats.items())
+        },
+        "provenance": {
+            "sources": sources,
+            "video_train_rows_used": video_rows_used,
+            "video_non_train_rows_skipped": video_rows_skipped_split,
+            "opponent_combat_rows_used": opp_rows_used,
+        },
+    }
+    if output_path is not None:
+        out = Path(output_path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return summary
+
+
+def fast_pressure_action(
+    features: np.ndarray,
+    mask: np.ndarray,
+    layout: ObsLayout,
+    profile: str,
+    tiers: dict[str, dict[int, int]] | None = None,
+) -> int | None:
+    """Zero-JSON vectorized heuristic action directly from BatchEnv observation row.
+
+    Returns an integer legal action index, or None when a pending choice / non-recruit phase
+    requires delegating to the native bot or policy.
+    """
+    # Global offsets from crates/taverngym/src/obs.rs
+    if layout.global_f < 42:
+        return None
+    if features[1] > 0.5 or features[2] > 0.5:
+        return None
+    pending_none_idx = layout.global_f + layout.n_quests * layout.quest_f
+    if features[pending_none_idx] < 0.5:
+        return None
+
+    curve = (tiers or DEFAULT_TIERS).get(profile, DEFAULT_TIERS["tempo"])
+    turn = int(round(float(features[0]) * 20.0))
+    health = int(round(float(features[5]) * 40.0 + float(features[6]) * 20.0))
+    tier = max(1, min(6, int(round(float(features[10]) * 6.0))))
+    board_len = int(round(float(features[33]) * float(layout.n_board)))
+    hand_len = int(round(float(features[34]) * float(layout.n_hand)))
+
+    # Play minions/spells from hand first before buying/refreshing
+    plays = np.flatnonzero(mask[layout.a_play : layout.a_move])
+    if plays.size > 0:
+        # Prefer rightmost board placement or magnetize when available
+        return int(layout.a_play + plays[0])
+
+    # Calibrated tier upgrade schedule
+    if mask[layout.a_upgrade] and tier < 6 and turn >= curve[tier + 1]:
+        hp_floor = 14 if profile == "tempo" else 8
+        if health > hp_floor or tier <= 2:
+            return int(layout.a_upgrade)
+
+    # Parse board & shop minion features directly from observation slice
+    board_start = layout.global_scalar_dim
+    board_end = board_start + layout.n_board * layout.minion_f
+    hand_end = board_end + layout.n_hand * layout.item_f
+    shop_end = hand_end + layout.n_shop * layout.item_f
+
+    board_mat = features[board_start:board_end].reshape(layout.n_board, layout.minion_f)
+    shop_mat = features[hand_end:shop_end].reshape(layout.n_shop, layout.item_f)
+
+    # Race bits live at the tail of each minion block (last 11 dims = Races::COUNT; exclude ALL if any)
+    n_races = layout.global_f - 42
+    race_start = layout.minion_f - n_races
+    kw_slice = slice(8, race_start)
+
+    board_present = board_mat[:, 0] > 0.5
+    board_race_counts = board_mat[board_present, race_start:].sum(axis=0) if board_present.any() else np.zeros(n_races, dtype=np.float32)
+
+    def _minion_strength(m_row: np.ndarray) -> float:
+        atk = float(m_row[1]) * 10.0
+        hp = float(m_row[2]) * 10.0
+        mtier = float(m_row[4]) * 6.0
+        kw_count = float(m_row[kw_slice].sum())
+        r_vec = m_row[race_start:]
+        synergy = float((r_vec * board_race_counts).max()) if r_vec.size > 0 else 0.0
+        return 0.65 * atk + 0.55 * hp + 1.25 * mtier + 1.2 * synergy + 1.8 * kw_count
+
+    best_buy: int | None = None
+    best_buy_score = -1e9
+    for i in range(layout.n_shop):
+        a_buy = layout.a_buy + i
+        if not mask[a_buy]:
+            continue
+        it = shop_mat[i]
+        if it[0] < 0.5:
+            continue
+        if it[1] > 0.5:
+            sc = _minion_strength(it[9:])
+        else:
+            # Tavern spell: value moderately relative to its cost when board is filling up
+            sc = 2.0 + float(it[9 + 4]) * 6.0 - float(it[2]) * 1.5
+        if sc > best_buy_score:
+            best_buy_score = sc
+            best_buy = a_buy
+
+    if best_buy is not None:
+        if board_len < layout.n_board:
+            return int(best_buy)
+        # Board is full: sell weakest minion if shop offer is clearly stronger
+        if hand_len < layout.n_hand:
+            weakest_sell: int | None = None
+            weakest_score = 1e9
+            for i in range(layout.n_board):
+                a_sell = layout.a_sell + i
+                if mask[a_sell] and board_mat[i, 0] > 0.5:
+                    sc = _minion_strength(board_mat[i])
+                    if sc < weakest_score:
+                        weakest_score = sc
+                        weakest_sell = a_sell
+            margin = 2.0 if profile == "tempo" else 4.0
+            if weakest_sell is not None and best_buy_score >= weakest_score + margin:
+                return int(weakest_sell)
+
+    # Use hero power if affordable and legal when we aren't buying
+    if mask[layout.a_hero_power]:
+        return int(layout.a_hero_power)
+    # Refresh if gold >= 4 and we have room or need upgrades
+    gold = int(round(float(features[7]) * 10.0))
+    if mask[layout.a_refresh] and gold >= 4:
+        return int(layout.a_refresh)
+    if mask[layout.a_end]:
+        return int(layout.a_end)
+    legal = np.flatnonzero(mask)
+    return int(legal[0]) if legal.size else 0
+
+
+def pressure_action(
+    game,
+    seat: int,
+    mask: np.ndarray,
+    layout: ObsLayout,
+    profile: str,
+    tiers: dict[str, dict[int, int]] | None = None,
+) -> int:
     view = json.loads(game.view(seat))
     me = view["me"]
     if view["phase"] != "recruit" or me.get("pending"):
@@ -54,7 +306,8 @@ def pressure_action(game, seat: int, mask: np.ndarray, layout: ObsLayout, profil
     tier = int(me["tier"])
     turn = int(view["turn"])
     health = int(me["health"]) + int(me.get("armor", 0))
-    if mask[layout.a_upgrade] and tier < 6 and turn >= _TIERS[profile][tier + 1]:
+    curve = (tiers or _TIERS)[profile]
+    if mask[layout.a_upgrade] and tier < 6 and turn >= curve[tier + 1]:
         if health > (14 if profile == "tempo" else 8) or tier <= 2:
             return layout.a_upgrade
 

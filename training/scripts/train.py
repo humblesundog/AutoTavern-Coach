@@ -16,12 +16,17 @@ def main() -> None:
     ap.add_argument("--run-dir", default="", help="Override checkpoint/metrics output directory")
     ap.add_argument("--iterations", type=int, default=0, help="Override total training iterations")
     ap.add_argument("--max-steps", type=int, help="Stop after this many learner decisions, at a batch boundary")
+    ap.add_argument("--target-batch-steps", type=int, default=0, help="Accumulate complete cohorts up to this many decisions per PPO update")
     ap.add_argument("--undiscounted-episode-returns", action="store_true",
                     help="Use complete terminal returns for advantage and value targets")
     ap.add_argument("--seed", type=int)
     ap.add_argument("--pressure-opponents", action="store_true")
     ap.add_argument("--anchor-opponent", action="store_true",
                     help="Use one frozen KL anchor and tempo-style pressure for remaining opponent seats")
+    ap.add_argument("--opponent-mix", default="", choices=["", "default", "mixed_strong"],
+                    help="Override opponent seat mix ('mixed_strong' uses anchor + PFSP + calibrated curve bots)")
+    ap.add_argument("--opponent-calibration", default="",
+                    help="Calibrated opponent tier-curve JSON built from high-MMR train-split video & logs")
     ap.add_argument("--opponent-slots", action="store_true", help="Learn the order of observed opponent boards")
     ap.add_argument("--init", default="", help="Load only model weights into a new run")
     ap.add_argument("--n-games", type=int, default=0)
@@ -29,7 +34,9 @@ def main() -> None:
     ap.add_argument("--device", default="", choices=["", "auto", "cuda", "cpu"])
     ap.add_argument("--resume", default="auto", help="'auto', checkpoint path, or '' to start fresh")
     ap.add_argument("--kl-anchor", default="", help="Previous-stage checkpoint path for KL regularization")
-    ap.add_argument("--kl-coef", type=float, default=0.0)
+    ap.add_argument("--kl-coef", type=float, default=-1.0)
+    ap.add_argument("--kl-anchor-steps", type=int, default=-1,
+                    help="Release KL anchor to 0.0 once cumulative steps reach this threshold (0 = never release)")
     ap.add_argument("--card-cache", default="data/card_features.pt")
     ap.add_argument("--export-onnx", default="", help="Export final model to ONNX path after training")
     args = ap.parse_args()
@@ -41,6 +48,8 @@ def main() -> None:
     if args.anchor_opponent and not (args.pressure_opponents and args.kl_anchor and args.kl_coef > 0):
         ap.error("--anchor-opponent requires pressure opponents and a positive KL anchor")
     cfg = get_preset(args.preset)
+    if args.target_batch_steps > 0:
+        cfg.ppo.target_batch_steps = args.target_batch_steps
     if args.undiscounted_episode_returns:
         if not cfg.ppo.complete_episode_batches:
             ap.error("--undiscounted-episode-returns requires a complete-episode preset")
@@ -50,6 +59,10 @@ def main() -> None:
         cfg.model.opponent_slot_encoding = True
     if args.pressure_opponents:
         cfg.ppo.pressure_opponents = True
+    if args.opponent_mix:
+        cfg.ppo.opponent_mix = args.opponent_mix
+    if args.opponent_calibration:
+        cfg.ppo.opponent_calibration_path = args.opponent_calibration
     cfg.ppo.anchor_opponent = args.anchor_opponent
     if args.seed is not None:
         cfg.ppo.seed = args.seed
@@ -63,8 +76,10 @@ def main() -> None:
         cfg.ppo.threads = args.threads
     if args.device:
         cfg.device = args.device
-    if args.kl_coef > 0:
+    if args.kl_coef >= 0:
         cfg.ppo.kl_anchor_coef = args.kl_coef
+    if args.kl_anchor_steps >= 0:
+        cfg.ppo.kl_anchor_steps = args.kl_anchor_steps
 
     def _log(rec: dict) -> None:
         ev_str = (
@@ -74,10 +89,11 @@ def main() -> None:
         )
         print(
             f"[iter {rec['iteration']:04d}] steps={rec['total_steps']:,} "
-            f"sps={rec['steps_per_sec']} pg={rec['pg_loss']:.4f} vf={rec['vf_loss']:.4f} "
-            f"pl={rec['placement_loss']:.4f} ent={rec['entropy']:.3f} kl={rec['approx_kl']:.4f} "
-            f"loop={rec.get('loop_frac', 0.0):.3f} avg_place={rec['train_avg_place']}{ev_str} "
-            f"opp={rec['opponent_id']}",
+            f"cohorts={rec.get('cohorts_collected', 1)} sps={rec['steps_per_sec']} "
+            f"pg={rec['pg_loss']:.4f} vf={rec['vf_loss']:.4f} pl={rec['placement_loss']:.4f} "
+            f"ent={rec['entropy']:.3f} kl={rec['approx_kl']:.4f} akl={rec.get('anchor_kl', 0.0):.4f} "
+            f"klc={rec.get('effective_kl_coef', 0.0):.3f} loop={rec.get('loop_frac', 0.0):.3f} "
+            f"avg_place={rec['train_avg_place']}{ev_str} opp={rec['opponent_id']}",
             flush=True,
         )
 
