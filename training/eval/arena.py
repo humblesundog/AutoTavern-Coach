@@ -28,6 +28,10 @@ CONFIRM_SEEDS: dict[str, int] = {
 }
 
 
+def _use_bf16(device: torch.device) -> bool:
+    return device.type == "cuda" and torch.cuda.is_bf16_supported()
+
+
 def _recruit_action_mask(mask: np.ndarray, layout: ObsLayout) -> np.ndarray:
     """Match the coach's strategy mask, with positioning delegated separately."""
     result = mask.copy()
@@ -48,6 +52,7 @@ def evaluate_vs_bots(
     """Evaluate seat 0 (model) against 7 scripted bots on unseen fixed seeds."""
     model.eval()
     device = next(model.parameters()).device
+    use_bf16 = _use_bf16(device)
     env = BatchEnv(
         n_games=n_games,
         seed=seed,
@@ -70,7 +75,8 @@ def evaluate_vs_bots(
             f = torch.from_numpy(obs["features"][idx]).to(device)
             c = torch.from_numpy(obs["cards"][idx]).to(device)
             m = torch.from_numpy(obs["action_mask"][idx]).to(device)
-            act, _, _, _ = model.act(f, c, m, deterministic=deterministic)
+            with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
+                act, _, _, _ = model.act(f, c, m, deterministic=deterministic)
             actions[idx] = act.cpu().numpy()
         _, dones, info = env.step(actions)
         for i in np.flatnonzero(dones):
@@ -112,6 +118,7 @@ def evaluate_vs_pressure(
         raise ValueError("n_games must be positive")
     model.eval()
     device = next(model.parameters()).device
+    use_bf16 = _use_bf16(device)
     layout = ObsLayout.from_engine()
     placements = []
     stalled_games = 0
@@ -133,7 +140,8 @@ def evaluate_vs_pressure(
                 f = torch.from_numpy(obs["features"][learner]).to(device)
                 c = torch.from_numpy(obs["cards"][learner]).to(device)
                 mask = torch.from_numpy(obs["action_mask"][learner]).to(device)
-                actions[learner] = model.act(f, c, mask, deterministic=True)[0].cpu().numpy()
+                with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
+                    actions[learner] = model.act(f, c, mask, deterministic=True)[0].cpu().numpy()
             games = {}
             for i in np.flatnonzero(ready & (seat != 0)):
                 g, opponent = env.slot(int(i))
@@ -178,6 +186,7 @@ def _play_seating(
         raise ValueError(f"Unknown arena_mode: {mode!r}")
 
     device = next(candidate.parameters()).device
+    use_bf16 = _use_bf16(device)
     if mode == "standard":
         per_model = 4
         control_count = 8
@@ -226,7 +235,8 @@ def _play_seating(
                 if coach_recruit_mask:
                     available = _recruit_action_mask(available, layout)
                 mask = torch.from_numpy(available).to(device)
-                act, _, _, _ = model.act(f, c, mask, deterministic=True)
+                with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
+                    act, _, _, _ = model.act(f, c, mask, deterministic=True)
                 actions[idx] = act.cpu().numpy()
         if mode == "heldout_pressure":
             games = {}
@@ -248,7 +258,8 @@ def _play_seating(
                     if coach_recruit_mask:
                         available = _recruit_action_mask(available, layout)
                     mask = torch.from_numpy(available).to(device)
-                    act, _, _, _ = pool_list[offset_s].act(f, c, mask, deterministic=True)
+                    with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
+                        act, _, _, _ = pool_list[offset_s].act(f, c, mask, deterministic=True)
                     actions[idx] = act.cpu().numpy()
             # Remaining seats: calibrated fast curve opponents (scaling / economy / tempo)
             games = {}
