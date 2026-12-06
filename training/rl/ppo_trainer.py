@@ -579,10 +579,13 @@ class PPOTrainer:
                 akl_val = 0.0
                 eff_kl = self._effective_kl_coef()
                 if self.anchor_model is not None and eff_kl > 0:
-                    with torch.no_grad():
+                    with (
+                        torch.no_grad(),
+                        torch.autocast(device_type=self.device.type, dtype=self.amp_dtype, enabled=self.use_bf16),
+                    ):
                         ref_logits, _, _ = self.anchor_model(f, c, m)
-                    p_new = F.log_softmax(logits, dim=-1)
-                    p_ref = F.softmax(ref_logits, dim=-1)
+                    p_new = F.log_softmax(logits.float(), dim=-1)
+                    p_ref = F.softmax(ref_logits.float(), dim=-1)
                     kl = F.kl_div(p_new, p_ref, reduction="batchmean")
                     loss = loss + eff_kl * kl
                     akl_val = float(kl.item())
@@ -704,7 +707,13 @@ class PPOTrainer:
             record.setdefault("best_eval_place", round(self.best_eval_place, 3))
 
             hit_step_budget = max_steps is not None and self.total_steps >= max_steps
-            if self.iteration % self.cfg.ppo.save_interval == 0 or self.iteration == target_iters or hit_step_budget:
+            should_archive = (
+                self.iteration % self.cfg.ppo.save_interval == 0
+                or self.iteration == target_iters
+                or hit_step_budget
+            )
+            should_save_latest = should_archive or self.cfg.ppo.target_batch_steps > 0
+            if should_save_latest:
                 save_checkpoint(
                     self.ckpt_dir / "latest.pt",
                     self.model,
@@ -716,6 +725,7 @@ class PPOTrainer:
                     extra={"league": self.league.state_dict(), "anchor_digest": self._anchor_digest}
                     if self.cfg.ppo.complete_episode_batches else None,
                 )
+            if should_archive:
                 save_checkpoint(
                     self.ckpt_dir / f"iter_{self.iteration:05d}.pt",
                     self.model,

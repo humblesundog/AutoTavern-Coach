@@ -86,9 +86,13 @@ def test_target_batch_steps_multi_cohort_and_kl_release(tmp_path):
     assert records[1]["effective_kl_coef"] == pytest.approx(0.0)
     assert summary["total_steps"] >= 800
 
-    # Verify interrupted resume matches uninterrupted run identically
-    make_trainer("resumed").train(max_iterations=1, resume=None)
+    # Verify interrupted resume matches uninterrupted run identically (including per-iter latest.pt)
+    res_stage = make_trainer("resumed")
+    res_stage.cfg.ppo.save_interval = 5
+    res_stage.train(max_iterations=1, resume=None)
+    assert (tmp_path / "resumed" / "checkpoints" / "latest.pt").is_file()
     resumed = make_trainer("resumed")
+    resumed.cfg.ppo.save_interval = 5
     res_summary = resumed.train(resume="auto")
     assert res_summary["total_steps"] == summary["total_steps"]
     for k, tensor in resumed.model.state_dict().items():
