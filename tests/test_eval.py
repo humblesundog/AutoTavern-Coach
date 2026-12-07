@@ -210,3 +210,24 @@ def test_deepseek_video_annotate_helpers(tmp_path: Path):
     cleaned = json.loads(draft.read_text(encoding="utf-8").strip())
     assert cleaned["before"]["phase"] == "recruit"
     assert "non_decision_phase:combat" in cleaned["missing"]
+
+
+def test_build_calibration_recency_weighting(tmp_path: Path):
+    import json
+    from training.rl.pressure import build_calibration_from_sources
+
+    vid = tmp_path / "train_curves.jsonl"
+    # 3 old matches (Dec 1) upgrade to tier 4 on turn 8; 3 brand-new matches (Dec 8) upgrade on turn 6
+    rows = []
+    for i in range(3):
+        rows.append({"split": "train", "recording_id": f"old_{i}", "pubdate": "2026-12-01 12:00", "turn": 8, "tier_before": 4})
+    for i in range(3):
+        rows.append({"split": "train", "recording_id": f"new_{i}", "pubdate": "2026-12-08 12:00", "turn": 6, "tier_before": 4})
+    vid.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+    unweighted = build_calibration_from_sources(video_jsonl_paths=[vid], min_matches_per_tier=3, recency_half_life_days=0.0)
+    weighted = build_calibration_from_sources(video_jsonl_paths=[vid], min_matches_per_tier=3, recency_half_life_days=2.0)
+    assert unweighted["tiers"]["economy"]["4"] == 7
+    assert weighted["tiers"]["economy"]["4"] == 6
+    assert weighted["provenance"]["recency_half_life_days"] == 2.0
+    assert weighted["provenance"]["latest_pubdate"] == "2026-12-08 12:00"

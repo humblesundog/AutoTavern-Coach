@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from datetime import datetime
 import json
 from pathlib import Path
 from typing import Any
@@ -41,37 +42,75 @@ def load_opponent_calibration(path: str | Path | None) -> dict[str, dict[int, in
     return tiers
 
 
+def _parse_pubdate_ts(val: Any) -> float | None:
+    """Parse Unix timestamp or YYYY-MM-DD[ HH:MM[:SS]] / ISO string into epoch seconds."""
+    if isinstance(val, (int, float)) and val > 1_000_000_000:
+        return float(val)
+    if isinstance(val, str) and val.strip():
+        s = val.strip()
+        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+            try:
+                return datetime.strptime(s, fmt).timestamp()
+            except ValueError:
+                continue
+        try:
+            return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return None
+    return None
+
+
+def _weighted_quantiles(values: np.ndarray, weights: np.ndarray, probs: tuple[float, ...]) -> tuple[float, ...]:
+    """Compute weighted quantiles in [0, 1] using sorted cumulative weights."""
+    order = np.argsort(values)
+    v = values[order]
+    w = weights[order]
+    total = float(w.sum())
+    if total <= 0.0:
+        return tuple(float(np.quantile(v, p)) for p in probs)
+    cdf = (np.cumsum(w) - 0.5 * w) / total
+    return tuple(float(np.interp(p, cdf, v)) for p in probs)
+
+
 def build_calibration_from_sources(
     video_jsonl_paths: list[str | Path] | None = None,
     opponent_library_paths: list[str | Path] | None = None,
     output_path: str | Path | None = None,
     *,
     min_matches_per_tier: int = 3,
+    recency_half_life_days: float = 0.0,
 ) -> dict[str, Any]:
     """Calibrate opponent tier-upgrade curves from train-split video records & combat-observed logs.
 
     Strictly ignores validation/holdout splits in video files so held-out evaluation never leaks
     into training opponent curves. When records carry `recording_id`/`match_id`, deduplicates per
     independent match using the earliest observed turn at each tier so multi-frame stays do not
-    bias upgrade timing or inflate sample counts.
+    bias upgrade timing or inflate sample counts. When `recency_half_life_days > 0`, applies
+    exponential recency weighting (`0.5 ** (age_days / half_life)`) so newer Patch 37.2 meta
+    matches carry higher weight.
     """
-    tier_turns: dict[int, list[int]] = {t: [] for t in range(2, 7)}
-    tier_match_min_turn: dict[int, dict[str, int]] = {t: {} for t in range(2, 7)}
-    turn_board_stats: dict[int, list[float]] = {}
+    tier_turns: dict[int, list[tuple[int, float | None]]] = {t: [] for t in range(2, 7)}
+    tier_match_min_turn: dict[int, dict[str, tuple[int, float | None]]] = {t: {} for t in range(2, 7)}
+    turn_board_stats: dict[int, list[tuple[float, float | None]]] = {}
     video_rows_used = 0
     video_rows_skipped_split = 0
     opp_rows_used = 0
     sources: list[str] = []
+    all_ts: list[float] = []
 
-    def _record_tier_turn(tier: int, turn: int, match_key: str | None) -> None:
+    def _record_tier_turn(tier: int, turn: int, match_key: str | None, pub_ts: float | None) -> None:
         if not (2 <= tier <= 6 and turn >= 1):
             return
+        if pub_ts is not None:
+            all_ts.append(pub_ts)
         if match_key:
             prev = tier_match_min_turn[tier].get(match_key)
-            if prev is None or turn < prev:
-                tier_match_min_turn[tier][match_key] = turn
+            if prev is None or turn < prev[0]:
+                tier_match_min_turn[tier][match_key] = (turn, pub_ts if pub_ts is not None else (prev[1] if prev else None))
+            elif prev[1] is None and pub_ts is not None:
+                tier_match_min_turn[tier][match_key] = (prev[0], pub_ts)
         else:
-            tier_turns[tier].append(turn)
+            tier_turns[tier].append((turn, pub_ts))
 
     for raw_p in video_jsonl_paths or []:
         p = Path(raw_p)
@@ -93,16 +132,19 @@ def build_calibration_from_sources(
             t_after = row.get("tier_after", after.get("tier"))
             rec_id = row.get("recording_id") or row.get("match_id")
             match_key = f"vid:{rec_id}" if rec_id else None
+            pub_ts = _parse_pubdate_ts(row.get("pubdate"))
             if isinstance(turn, int) and turn >= 1:
                 if row.get("kind") == "upgrade" and isinstance(t_after, int) and 2 <= t_after <= 6:
-                    _record_tier_turn(t_after, turn, match_key)
+                    _record_tier_turn(t_after, turn, match_key, pub_ts)
                 elif isinstance(t_before, int) and 2 <= t_before <= 6:
-                    _record_tier_turn(t_before, turn, match_key)
+                    _record_tier_turn(t_before, turn, match_key, pub_ts)
                 board = before.get("board") or []
                 if board:
                     total_stats = sum(int(m.get("atk", 0)) + int(m.get("hp", 0)) for m in board)
                     if total_stats > 0:
-                        turn_board_stats.setdefault(turn, []).append(float(total_stats))
+                        turn_board_stats.setdefault(turn, []).append((float(total_stats), pub_ts))
+                elif isinstance(row.get("board_total_stats"), (int, float)) and row["board_total_stats"] > 0:
+                    turn_board_stats.setdefault(turn, []).append((float(row["board_total_stats"]), pub_ts))
 
     for raw_p in opponent_library_paths or []:
         p = Path(raw_p)
@@ -123,12 +165,24 @@ def build_calibration_from_sources(
             m_id = rec.get("match_id") or rec.get("game_id")
             o_id = rec.get("opponent_id") or rec.get("player_id")
             match_key = f"opp:{m_id}:{o_id}" if m_id else None
-            _record_tier_turn(tier, turn, match_key)
+            pub_ts = _parse_pubdate_ts(rec.get("pubdate") or rec.get("timestamp"))
+            _record_tier_turn(tier, turn, match_key, pub_ts)
             board = rec.get("board") or []
             if board and turn >= 1:
                 total_stats = sum(int(m.get("atk", 0)) + int(m.get("hp", 0)) for m in board)
                 if total_stats > 0:
-                    turn_board_stats.setdefault(turn, []).append(float(total_stats))
+                    turn_board_stats.setdefault(turn, []).append((float(total_stats), pub_ts))
+
+    ref_ts = max(all_ts) if all_ts else None
+    use_recency = recency_half_life_days > 0.0 and ref_ts is not None
+
+    def _weight_for(ts: float | None) -> float:
+        if not use_recency:
+            return 1.0
+        if ts is None:
+            return 0.5
+        age_days = max(0.0, (ref_ts - ts) / 86400.0)
+        return float(0.5 ** (age_days / recency_half_life_days))
 
     min_req = max(1, int(min_matches_per_tier))
     calibrated: dict[str, dict[int, int]] = {k: dict(v) for k, v in DEFAULT_TIERS.items()}
@@ -136,14 +190,18 @@ def build_calibration_from_sources(
     independent_matches_per_tier: dict[str, int] = {}
     calibrated_tiers: dict[str, bool] = {}
     for tier in range(2, 7):
-        match_turns = list(tier_match_min_turn[tier].values())
-        samples = sorted(tier_turns[tier] + match_turns)
-        tier_sample_counts[str(tier)] = len(samples)
-        independent_matches_per_tier[str(tier)] = len(match_turns)
-        if len(samples) >= min_req:
-            arr = np.asarray(samples, dtype=np.float64)
+        match_entries = list(tier_match_min_turn[tier].values())
+        entries = tier_turns[tier] + match_entries
+        tier_sample_counts[str(tier)] = len(entries)
+        independent_matches_per_tier[str(tier)] = len(match_entries)
+        if len(entries) >= min_req:
+            arr = np.asarray([e[0] for e in entries], dtype=np.float64)
+            wts = np.asarray([_weight_for(e[1]) for e in entries], dtype=np.float64)
             # Fast-leveling (scaling) = 25th pct, balanced (economy) = median, tempo = 75th pct
-            q25, q50, q75 = np.quantile(arr, (0.25, 0.50, 0.75))
+            if use_recency:
+                q25, q50, q75 = _weighted_quantiles(arr, wts, (0.25, 0.50, 0.75))
+            else:
+                q25, q50, q75 = np.quantile(arr, (0.25, 0.50, 0.75))
             calibrated["scaling"][tier] = max(tier, int(round(q25)))
             calibrated["economy"][tier] = max(calibrated["scaling"][tier], int(round(q50)))
             calibrated["tempo"][tier] = max(calibrated["economy"][tier], int(round(q75)))
@@ -158,20 +216,30 @@ def build_calibration_from_sources(
             calibrated[profile][tier] = max(prev + 1, calibrated[profile][tier])
             prev = calibrated[profile][tier]
 
+    turn_median_stats: dict[str, float] = {}
+    for t, vals in sorted(turn_board_stats.items()):
+        arr = np.asarray([v[0] for v in vals], dtype=np.float64)
+        if use_recency:
+            wts = np.asarray([_weight_for(v[1]) for v in vals], dtype=np.float64)
+            med = _weighted_quantiles(arr, wts, (0.50,))[0]
+        else:
+            med = float(np.median(arr))
+        turn_median_stats[str(t)] = round(med, 1)
+
     summary = {
         "tiers": {p: {str(k): v for k, v in d.items()} for p, d in calibrated.items()},
         "tier_sample_counts": tier_sample_counts,
         "independent_matches_per_tier": independent_matches_per_tier,
         "calibrated_tiers": calibrated_tiers,
         "min_matches_per_tier": min_req,
-        "turn_median_board_stats": {
-            str(t): round(float(np.median(vals)), 1) for t, vals in sorted(turn_board_stats.items())
-        },
+        "turn_median_board_stats": turn_median_stats,
         "provenance": {
             "sources": sources,
             "video_train_rows_used": video_rows_used,
             "video_non_train_rows_skipped": video_rows_skipped_split,
             "opponent_combat_rows_used": opp_rows_used,
+            "recency_half_life_days": recency_half_life_days if use_recency else 0.0,
+            "latest_pubdate": datetime.fromtimestamp(ref_ts).strftime("%Y-%m-%d %H:%M") if ref_ts else None,
         },
     }
     if output_path is not None:

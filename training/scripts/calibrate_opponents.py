@@ -37,12 +37,19 @@ def main() -> None:
         default=10,
         help="Minimum independent matches per tier before enabling quantile calibration (under-sampled tiers keep safe defaults).",
     )
+    ap.add_argument(
+        "--recency-half-life-days",
+        type=float,
+        default=0.0,
+        help="Exponential recency half-life in days (0 = unweighted; e.g. 3.0 weights newer Patch 37.2 matches higher).",
+    )
     args = ap.parse_args()
     summary = build_calibration_from_sources(
         video_jsonl_paths=args.video,
         opponent_library_paths=args.opponent_library,
         output_path=args.output,
         min_matches_per_tier=args.min_matches,
+        recency_half_life_days=args.recency_half_life_days,
     )
     print(json.dumps(summary, indent=2, ensure_ascii=False))
 
