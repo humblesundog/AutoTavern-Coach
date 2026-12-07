@@ -177,3 +177,19 @@ $control = Join-Path $runRoot 't04-pfsp-s1041/checkpoints/latest.pt'
     - **H2（发现阶段高置信出集集中在亡灵/复生体系）→ 证伪**：在全部 `86` 个确认发现窗（亡灵/复生 `34` 窗 vs 其它 `52` 窗）中，`conf >= 0.95` 且玩家出 Top-3 的比例均为 `0.0%`（`0/34` vs `0/52`）。
     - **H1（手牌同名连锁敏感度）→ 部分证伪/分化**：对 `酒馆币`（`BG28_810`）模型随手牌张数（`1 → 3 → 6`）购买动作概率由 `0.0376 → 0.631 → 0.8565` 单调上升，说明模型具备手牌计数感知；特殊法术连锁仍需更精细的卡牌 ID 级动作对齐再测。
   - **下一项**：待 Colab L4 Cell 6 跑完 Arm A（`s15_37_2_stage3_ctrl_s3041`）与 Arm B（`s15_37_2_stage3_hetero_s3041`）各 3M 步后，拉回两臂检查点在本机 RTX 4060 上执行 64 对初筛（Arm B vs Arm A 及 vs `iter_00042.pt`），仅当严格满足 `mixed_pool + heldout_pressure + standard + bench_37_2 + Gate G2 + Gate L1` 全部晋级门禁才替换现役冠军 `iter_00042.pt`。
+- **T04-M8（Stage 3 双臂对照初筛 + 最强候选 256 对 × 三擂台终审与晋级裁决） / 已完成评测，按严门禁保留现役冠军 `iter_00042.pt` / Antigravity**。
+  - **Colab L4 训练执行情况**：
+    - **Arm A（Control `s15_37_2_stage3_ctrl_s3041`）**：完整跑完 12 轮（`3,235,945` 步，导出 `coach_18m.onnx`），全程 `orphan_terminals=0 / loop=0.000`，从 Iter 6 起实测双快照无放回抽样（`mixed_strong:iter_00005,iter_00000`）。
+    - **Arm B（Heterogeneous `s15_37_2_stage3_hetero_s3041`）**：稳定跑完 8 轮（`2,120,592` 步，已达与 Codex 约定的 `2M–5M` 对照窗口），随后 Colab L4 断连且 L4/A100/G4 临时无库存并触发 `recaptcha/api2/clr`（已按安全规范停在 0 会话，未强行在 T4 上继续）。
+  - **同轮控制变量 64 对初筛（RTX 4060，均使用新 22-match `opponent_calibration_37_2.json`）**：
+    - `Arm B iter_00008`（2.12M）vs `Arm A iter_00008`（2.17M，`screen_64p_armB08_vs_armA08.json`）：`standard` `+0.043`（CI `[-0.211, +0.305]`），`heldout_pressure` `+0.031`（CI `[-0.297, +0.352]`），两臂在 2.1M 步基本持平。
+    - `Arm B iter_00008` vs 冠军 `iter_00042`（`screen_64p_armB08_vs_champ00042.json`）：`standard` `-0.062`、`heldout_pressure` `-0.016`（`passed=false`）；`bench_37_2`（0ms）`0.3977`（略高于冠军 `0.3956`）。Arm B 的逐对手 PFSP 观测日志直接揭示原因：旧异构种子 `iter_00480`（均名 `4.531`）与 `Stage 1 iter_00038`（均名 `4.547`）强度显著弱于 `iter_00042`（`3.708`），被 PFSP 降权且稀释了高强度对局占比。
+    - `Arm A iter_00012`（3.24M）vs 冠军 `iter_00042`（`screen_64p_armA_iter00012_vs_champ00042.json`）：**`passed=true`**——`standard` `+0.113`（CI `[-0.164, +0.395]`，Top-4 `+3.52%`）、`heldout_pressure` **`+0.359`**（CI `[+0.086, +0.641]`，Top-4 `99.22% vs 91.41%`）；`bench_37_2`（0ms，`bench_armA_iter00012_0ms.json`）总遗憾 **`0.3935`**（优于冠军 0ms `0.3956` 与 450ms `0.3951`），`safety.passed=true`。
+  - **最强候选 `Arm A iter_00012.pt` 正式 256 对 × 三擂台终审（`confirm_256p_armA_iter00012_vs_champ00042.json`，共 `1,536` 局，0 僵局）**：
+    - `standard`（512 局）：`4.453 vs 4.547`（**`delta_place = +0.095`**，95% CI `[-0.0537, +0.2422]`，吃鸡率 `13.13% vs 11.87%`）
+    - `mixed_pool`（512 局，外部池 `Stage 1 iter_00038 + search_conditional_s37211` + 22-match 校准）：`2.609 vs 2.693`（**`delta_place = +0.084`**，95% CI `[-0.0978, +0.2695]`，吃鸡率 **`28.12% vs 24.02%` (`+4.10%`)**，Top-4 `90.23% vs 89.26%`）
+    - `heldout_pressure`（512 局）：`2.105 vs 2.035`（`delta_place = -0.070`，95% CI `[-0.2110, +0.0742]`，Top-4 `95.31% vs 94.73%`）
+    - **裁决**：`confirm.promoted = false`（`heldout_pressure` 64 对尖峰在 256 对未见种子上回归噪声且 `mixed_pool` CI 下界未过 0）。**按严格门禁不替换生产模型，现役冠军保持 `iter_00042.pt`（`coach_18m.onnx` SHA-256 `dfab8a8e...`）**。
+  - **关键机制结论与下一步建议**：
+    - Stage 3 的三项底层升级（22-match 新校准曲线 + 多快照无放回 PFSP + 冠军锚点 `iter_00042`）已彻底扭转 Stage 2 后段过拟合（对比 Stage 2 `iter_00078` 的 `standard -0.203`，Arm A 在仅 3.24M 步内已转正至 `standard +0.095 / mixed_pool +0.084 / bench_37_2 0.3935`）。
+    - 下一步等 Colab L4/A100 恢复库存后，建议两条高胜率路线：① 将 Arm A 从 `latest.pt`（3.24M 步）继续延跑至 **10M–15M 步**（因为 `lr=6e-6` 下 `approx_kl ≈ 0.0005`，3.24M 步仅走了约 1/3 阶段）；② 异构对手池应改用**同强度的独立策略**（例如 `Arm A iter_00012` + 独立随机种子分支 + 基于 `iter_00042` 新蒸馏的搜索教师），不再混入明显偏弱的早期 `iter_00480` / `Stage 1 iter_00038`。
