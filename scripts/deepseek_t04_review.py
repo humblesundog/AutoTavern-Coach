@@ -71,6 +71,14 @@ def read_key() -> str | None:
     return _read_setting("DEEPSEEK_API_KEY") or None
 
 
+def _is_sensitive_path(path: Path) -> bool:
+    for part in path.parts:
+        low = part.lower()
+        if low in (".git", ".env") or low.startswith(".env.") or low.endswith((".env", ".pem", ".key", ".p12", ".pfx")):
+            return True
+    return False
+
+
 def build_prompt(job: str, extras: list[str] | None = None) -> str:
     tasks = (ROOT / TASKS).read_text(encoding="utf-8")
     spec = tasks.split(f"## 工单 {job}\n", 1)[1].split("\n## ", 1)[0].strip()
@@ -79,6 +87,11 @@ def build_prompt(job: str, extras: list[str] | None = None) -> str:
         source = (ROOT / name).resolve()
         if not source.is_relative_to(ROOT.resolve()):
             raise ValueError(f"Review context escapes the repository: {name}")
+        rel = source.relative_to(ROOT.resolve())
+        if _is_sensitive_path(rel):
+            raise ValueError(f"Refusing sensitive file in review context: {name}")
+        if not source.is_file():
+            raise ValueError(f"Review context file not found: {name}")
         sections.append(f"\n--- {name} ---\n{source.read_text(encoding='utf-8-sig')}")
     prompt = "\n".join(sections)
     if len(prompt.encode("utf-8")) > 200_000:

@@ -28,14 +28,26 @@ from pathlib import Path
 import re
 import time
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 import numpy as np
 
 import taverngym
-try:
-    from tavernbench.tavernbench.engine import reseeded
-except ModuleNotFoundError:
-    from tavernbench.engine import reseeded
+
+
+def _splitmix(x: int) -> int:
+    x = (x + 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF
+    x = ((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+    x = ((x ^ (x >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+    return x ^ (x >> 31)
+
+
+def reseeded(g: taverngym.Game, salt: int) -> taverngym.Game:
+    """Return a copy of g with reseeded RNG and combat seed without importing tavernbench."""
+    st = json.loads(g.state_json())
+    st["rng"]["s"] = [_splitmix(v ^ _splitmix(salt * 4 + i)) for i, v in enumerate(st["rng"]["s"])]
+    st["seed"] = _splitmix(st["seed"] ^ salt) % (1 << 63)
+    return taverngym.Game.from_json(json.dumps(st))
 
 from training.coach.advisor import (
     CoachAdvisor,
@@ -581,7 +593,22 @@ def generate_simulator_cases(
 
 
 def _norm_source(url: str) -> str:
-    return url.strip().lower().split("?", 1)[0].rstrip("/")
+    raw = url.strip()
+    if not raw:
+        return ""
+    parsed = urlsplit(raw)
+    host = parsed.netloc.lower()
+    if host.startswith("www."):
+        host = host[4:]
+    if host in ("youtube.com", "m.youtube.com") and parsed.path.rstrip("/") == "/watch":
+        vid = (parse_qs(parsed.query).get("v") or [""])[0].strip()
+        if vid:
+            return f"youtube:{vid}"
+    if host == "youtu.be":
+        vid = parsed.path.strip("/").split("/", 1)[0].strip()
+        if vid:
+            return f"youtube:{vid}"
+    return f"{parsed.scheme.lower()}://{host}{parsed.path.rstrip('/')}" if parsed.scheme and host else raw.lower().split("?", 1)[0].rstrip("/")
 
 
 def collect_train_video_exclusions(train_dir: Path | None) -> tuple[set[str], set[str], set[str]]:
@@ -1107,7 +1134,7 @@ def compare_reports(
         "verdict": {
             "statistically_better_regret": bool(reg_hi < 0.0 and candidate["safety"]["passed"]),
             "statistically_better_acceptable": bool(acc_lo > 0.0 and candidate["safety"]["passed"]),
-            "no_regression": bool(reg_lo <= 0.02 and candidate["safety"]["passed"]),
+            "no_regression": bool(reg_hi <= 0.02 and candidate["safety"]["passed"]),
         },
     }
 

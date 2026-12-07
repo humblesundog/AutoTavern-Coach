@@ -123,3 +123,28 @@ def test_bench_37_2_generate_score_and_compare_e2e(tmp_path: Path):
     assert "regret_delta_ci95" in cmp
     assert "acceptable_delta_ci95" in cmp
     assert set(cmp["by_category"]) == {"hero_select", "recruit_opening"}
+
+
+def test_bench_37_2_youtube_url_canonicalization_and_no_regression_verdict():
+    from training.scripts.bench_37_2 import _norm_source
+
+    # Distinct YouTube videos must NOT collide; same video with different timestamps MUST match.
+    assert _norm_source("https://www.youtube.com/watch?v=FaviTdnn5qE&t=3s") == "youtube:FaviTdnn5qE"
+    assert _norm_source("https://youtu.be/FaviTdnn5qE?t=45") == "youtube:FaviTdnn5qE"
+    assert _norm_source("https://www.youtube.com/watch?v=OTHERVIDEO1") != _norm_source("https://www.youtube.com/watch?v=FaviTdnn5qE")
+
+    # Statistically significantly worse candidate (CI [+0.15, +0.25]) must fail no_regression.
+    base_rep = {
+        "model": "base.pt", "model_sha256": "a", "overall": {"n": 20, "acceptable_rate": 1.0, "mean_regret": 0.1},
+        "by_category": {"recruit_fork": {"n": 20, "acceptable_rate": 1.0, "mean_regret": 0.1}},
+        "safety": {"passed": True},
+        "items": [{"id": f"i{k}", "regret": 0.1, "acceptable": 1} for k in range(20)],
+    }
+    worse_rep = {
+        "model": "worse.pt", "model_sha256": "b", "overall": {"n": 20, "acceptable_rate": 0.8, "mean_regret": 0.3},
+        "by_category": {"recruit_fork": {"n": 20, "acceptable_rate": 0.8, "mean_regret": 0.3}},
+        "safety": {"passed": True},
+        "items": [{"id": f"i{k}", "regret": 0.3, "acceptable": 1} for k in range(20)],
+    }
+    cmp_worse = compare_reports(base_rep, worse_rep, bootstrap_iters=300)
+    assert cmp_worse["verdict"]["no_regression"] is False

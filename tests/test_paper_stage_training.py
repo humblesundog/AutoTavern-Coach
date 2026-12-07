@@ -218,6 +218,15 @@ def test_deepseek_dry_run_ppo_paper_audit():
     assert data["job"] == "ppo-paper-audit"
     assert data["input_bytes"] < 160_000
 
+    # Must refuse secret files like .env via --extra
+    blocked = subprocess.run(
+        [sys.executable, str(root / "scripts/deepseek_t04_review.py"), "ppo-paper-audit", "--extra", ".env", "--dry-run"],
+        capture_output=True,
+        text=True,
+    )
+    assert blocked.returncode != 0
+    assert "sensitive" in blocked.stderr.lower()
+
 
 def test_deepseek_video_matcher_and_row_builder():
     from scripts.deepseek_video_annotate import CatalogMatcher, vision_to_annotation_row
