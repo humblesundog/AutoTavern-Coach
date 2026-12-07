@@ -205,21 +205,22 @@ def snapshot_signature(s: dict[str, Any]) -> tuple[Any, ...]:
     return (json.dumps([s.get(key) for key in keys], sort_keys=True, ensure_ascii=False),)
 
 
-class LatestPositioningWorker:
-    """One position search at a time. New snapshots replace waiting work."""
+class LatestJobWorker:
+    """Run at most one background job at a time; newer submissions supersede waiting work."""
 
-    def __init__(self) -> None:
+    def __init__(self, thread_name: str = "coach-worker") -> None:
+        self._thread_name = thread_name
         self._lock = threading.Lock()
         self._pending = None
         self._active = False
 
-    def submit(self, calculate: Callable[[], dict], publish: Callable[[dict], None]) -> None:
+    def submit(self, calculate: Callable[[], Any], publish: Callable[[Any], None] | None = None) -> None:
         with self._lock:
             self._pending = (calculate, publish)
             if self._active:
                 return
             self._active = True
-        threading.Thread(target=self._run, name="coach-positioning", daemon=True).start()
+        threading.Thread(target=self._run, name=self._thread_name, daemon=True).start()
 
     def _run(self) -> None:
         while True:
@@ -230,9 +231,14 @@ class LatestPositioningWorker:
                 calculate, publish = self._pending
                 self._pending = None
             try:
-                publish(calculate())
+                result = calculate()
+                if publish is not None and result is not None:
+                    publish(result)
             except Exception:
                 continue
+
+
+LatestPositioningWorker = LatestJobWorker
 
 
 class CoachRuntime:
@@ -264,10 +270,14 @@ class CoachRuntime:
         self._lock = threading.RLock()
         self._lifecycle_lock = threading.Lock()
         self._infer_lock = threading.Lock()
-        self._positioning = LatestPositioningWorker()
+        self._analysis_worker = LatestJobWorker("coach-analysis")
+        self._search_worker = LatestJobWorker("coach-search")
+        self._positioning = LatestJobWorker("coach-positioning")
         self._subscribers: list[Callable[[dict[str, Any]], None]] = []
         self._latest_live: dict[str, Any] | None = None
         self._watch_gen: int = 0
+        self._snapshot_seq: int = 0
+        self._latest_seq: int = 0
         self._last_sig: tuple[Any, ...] | None = None
         self._last_ts: float = 0.0
         self._last_error: str | None = None
@@ -326,11 +336,17 @@ class CoachRuntime:
             self.advisor, enriched, combat_sims=256, pos_sims=192, search_budget_ms=450
         )
 
+    def _is_stale(self, gen: int, seq: int) -> bool:
+        with self._lock:
+            return gen != self._watch_gen or seq != self._snapshot_seq
+
     def reanalyze_latest(self) -> None:
         """Re-run inference on the latest live snapshot after a hot model swap."""
         with self._lock:
             current = self._latest_live
             gen = self._watch_gen
+            self._snapshot_seq += 1
+            seq = self._snapshot_seq
         if not current or not current.get("snapshot"):
             return
         snap = current["snapshot"]
@@ -338,48 +354,92 @@ class CoachRuntime:
             try:
                 analysis = self._analyze_enriched(snap)
                 with self._lock:
-                    if gen == self._watch_gen and self._latest_live is not None:
+                    if gen == self._watch_gen and seq == self._snapshot_seq and self._latest_live is not None:
                         self._latest_live = {"snapshot": snap, "analysis": analysis, "updated_at": time.time()}
+                        self._latest_seq = seq
             except Exception:
                 pass
 
     def _on_snapshot(self, raw_snap: dict[str, Any], gen: int) -> None:
+        """Non-blocking watcher callback: enqueue latest snapshot off the Power.log tail thread."""
         with self._lock:
             if gen != self._watch_gen:
                 return
+            self._snapshot_seq += 1
+            seq = self._snapshot_seq
+        self._analysis_worker.submit(lambda: self._process_snapshot(raw_snap, gen, seq))
+
+    def _process_snapshot(self, raw_snap: dict[str, Any], gen: int, seq: int) -> None:
+        if self._is_stale(gen, seq):
+            return
         enriched = enrich_snapshot(self.advisor, raw_snap)
         sig = snapshot_signature(enriched)
         now = time.monotonic()
+        pos_jobs: list[Callable[[], dict]] = []
+        search_jobs: list[Callable[[], dict]] = []
         with self._infer_lock:
             with self._lock:
-                if gen != self._watch_gen:
+                if gen != self._watch_gen or seq != self._snapshot_seq:
                     return
                 if sig == self._last_sig and (now - self._last_ts) < 0.7:
                     return
             try:
-                jobs: list[Callable[[], dict]] = []
                 analysis = analyze_snapshot_state(
-                    self.advisor, enriched, positioning_sink=jobs.append, search_budget_ms=450
+                    self.advisor,
+                    enriched,
+                    positioning_sink=pos_jobs.append,
+                    search_budget_ms=450,
+                    search_sink=search_jobs.append,
+                    search_cancel_check=lambda: self._is_stale(gen, seq),
                 )
                 payload = {"snapshot": enriched, "analysis": analysis, "updated_at": time.time()}
                 with self._lock:
-                    if gen != self._watch_gen:
+                    if gen != self._watch_gen or seq != self._snapshot_seq:
                         return
                     self._latest_live = payload
+                    self._latest_seq = seq
                     self._last_sig = sig
                     self._last_ts = now
             except Exception:
                 return
         self._emit_update()
-        if jobs:
-            def publish(positioning: dict) -> None:
+
+        if search_jobs:
+            run_search = search_jobs[0]
+
+            def calc_search() -> dict | None:
+                if self._is_stale(gen, seq):
+                    return None
+                with self._infer_lock:
+                    if self._is_stale(gen, seq):
+                        return None
+                    result = run_search()
+                return None if self._is_stale(gen, seq) else result
+
+            def publish_search(advice: dict) -> None:
                 with self._lock:
-                    if gen != self._watch_gen or self._latest_live is not payload:
+                    if gen != self._watch_gen or seq != self._snapshot_seq or self._latest_seq != seq:
                         return
-                    self._latest_live = {**payload, "analysis": {**analysis, "positioning": positioning}}
+                    if self._latest_live is None:
+                        return
+                    cur = self._latest_live
+                    self._latest_live = {**cur, "analysis": {**cur["analysis"], "advice": advice}, "updated_at": time.time()}
                 self._emit_update()
 
-            self._positioning.submit(jobs[0], publish)
+            self._search_worker.submit(calc_search, publish_search)
+
+        if pos_jobs:
+            def publish_pos(positioning: dict) -> None:
+                with self._lock:
+                    if gen != self._watch_gen or seq != self._snapshot_seq or self._latest_seq != seq:
+                        return
+                    if self._latest_live is None:
+                        return
+                    cur = self._latest_live
+                    self._latest_live = {**cur, "analysis": {**cur["analysis"], "positioning": positioning}}
+                self._emit_update()
+
+            self._positioning.submit(pos_jobs[0], publish_pos)
 
     def start_watching(self, log_path: str = "auto", from_beginning: bool = False) -> dict[str, Any]:
         with self._lifecycle_lock:
@@ -387,7 +447,9 @@ class CoachRuntime:
                 old = self.watcher
                 self.watcher = None
                 self._watch_gen += 1
+                self._snapshot_seq += 1
                 gen = self._watch_gen
+                self._latest_seq = 0
                 self._last_sig = None
                 self._last_ts = 0.0
             if old and old.running:
@@ -412,7 +474,9 @@ class CoachRuntime:
                 old = self.watcher
                 self.watcher = None
                 self._watch_gen += 1
+                self._snapshot_seq += 1
                 self._latest_live = None
+                self._latest_seq = 0
                 self._last_sig = None
                 self._last_ts = 0.0
             # Signal stop without blocking UI up to 2s on an already-invalidated in-flight inference

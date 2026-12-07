@@ -133,7 +133,7 @@ def _rec_uses_locked_hand(action: int, data: dict, slots: dict, layout: ObsLayou
 def audit_replay(
     path: Path, model: Path | None = None, *, max_requests: int | None = None,
     full_analysis: bool = False, no_positioning: bool = False, compare_player: bool = False,
-    verify_transitions: bool = False,
+    verify_transitions: bool = False, search_budget_ms: int = 0,
 ) -> dict:
     parser = PowerLogParser()
     advisor = CoachAdvisor(model)
@@ -297,11 +297,14 @@ def audit_replay(
                     start = time.perf_counter()
                     analysis = analyze_snapshot_state(
                         advisor, data, positioning_sink=(lambda _: None) if no_positioning or not full_analysis else None,
+                        search_budget_ms=search_budget_ms,
                     )
                 if full_analysis:
                     latency_ms.append((time.perf_counter() - start) * 1000)
                     counts["full_with_advice"] += bool(analysis["advice"]["recommendations"])
                     counts["full_with_positioning"] += analysis["positioning"] is not None
+                    if analysis["advice"].get("search_used"):
+                        counts["search_used_windows"] += 1
                 game, slots = snapshot_to_game_with_slot_map(data)
                 if request_type == "choice" and slots["choice_kind"]:
                     modeled = slots["choice_kind"]
@@ -398,6 +401,7 @@ def audit_replay(
 
     return {
         "engine": taverngym.build_info()["source_hash"],
+        "search_budget_ms": int(search_budget_ms),
         "counts": dict(counts),
         "by_phase": {phase: dict(values) for phase, values in phases.items()},
         "gate_l1": gate_l1,
@@ -427,6 +431,8 @@ def main() -> None:
                         help="Measure coach recommendation overlap with the logged player's confirmed recruit actions")
     parser.add_argument("--verify-transitions", action="store_true",
                         help="Step confirmed player actions in taverngym and compare post-step state with next log frame")
+    parser.add_argument("--search-budget-ms", type=int, default=0,
+                        help="Pass inference-time search_rerank budget in ms (0=pure policy, 450=desktop live default)")
     args = parser.parse_args()
     log_path = args.log_flag or args.log
     if log_path is None:
@@ -436,7 +442,7 @@ def main() -> None:
     report = audit_replay(
         log_path, args.model, max_requests=args.max_requests,
         full_analysis=args.full_analysis, no_positioning=args.no_positioning, compare_player=args.compare_player,
-        verify_transitions=args.verify_transitions,
+        verify_transitions=args.verify_transitions, search_budget_ms=args.search_budget_ms,
     )
     print(json.dumps(report, ensure_ascii=False, indent=2))
 

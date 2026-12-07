@@ -456,6 +456,8 @@ def analyze_snapshot_state(
     pos_sims: int = 192,
     positioning_sink: Callable[[Callable[[], dict]], None] | None = None,
     search_budget_ms: int = 0,
+    search_sink: Callable[[Callable[[], dict]], None] | None = None,
+    search_cancel_check: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Phase-aware, slot-preserving live snapshot analysis shared by Desktop and FastAPI."""
     phase = str(snapshot.get("phase") or "recruit").strip().lower()
@@ -524,14 +526,22 @@ def analyze_snapshot_state(
         count = len(snapshot["pending_choice"]["options"])
         allowed = set(range(layout["A_CHOOSE"], layout["A_CHOOSE"] + count))
         rec = advisor.recommend(g, top_k=5, allowed_actions=allowed, include_combat=False)
-        if search_budget_ms > 0 and slot_map["choice_kind"] in ("hero_select", "timewarp"):
-            rec = advisor.search_rerank(
-                g,
-                rec,
-                seat=0,
-                choice_kind=slot_map["choice_kind"],
-                time_budget_ms=search_budget_ms,
-            )
+        ck = slot_map["choice_kind"]
+        if search_budget_ms > 0 and ck in ("hero_select", "timewarp") and advisor._should_search_rerank(rec, choice_kind=ck):
+            def run_choice_search() -> dict[str, Any]:
+                return advisor.search_rerank(
+                    g,
+                    rec,
+                    seat=0,
+                    choice_kind=ck,
+                    time_budget_ms=search_budget_ms,
+                    cancel_check=search_cancel_check,
+                )
+
+            if search_sink is None:
+                rec = run_choice_search()
+            else:
+                search_sink(run_choice_search)
         return {"game_view": game_view, "advice": rec, "positioning": None}
 
     if phase in ("hero_select", "timewarp") or any(
@@ -567,29 +577,44 @@ def analyze_snapshot_state(
             result = paused("当前没有已核对的招募建议")
             result["positioning"] = position()
             return result
-    rec = advisor.recommend(
+    def finalize_recruit_rec(raw_rec: dict[str, Any]) -> dict[str, Any]:
+        out_rec = dict(raw_rec)
+        remapped = _remap_recommendation_slots(out_rec.get("recommendations", []), slot_map)
+        recs = [_resolve_recommended_target(advisor, item, slot_map) for item in remapped]
+        out_rec["recommendations"] = [item for item in recs if item is not None]
+        if not live and (snapshot.get("hero_power_used") or snapshot.get("hero_power_exhausted")):
+            out_rec["recommendations"] = [
+                r for r in out_rec["recommendations"] if (r.get("target") or {}).get("kind") != "hero_power"
+            ]
+        if live and can_simulate and isinstance(out_rec.get("combat_odds"), dict):
+            out_rec["combat_odds"] = {**out_rec["combat_odds"], "opponent_observed_turn": seen_turn}
+        return out_rec
+
+    raw_rec = advisor.recommend(
         g, seat=0, top_k=5, combat_sims=combat_sims,
         allowed_actions=allowed, include_combat=can_simulate, detailed_combat=live,
         client_only_actions=slot_map.get("client_only_actions"),
     )
-    if search_budget_ms > 0 and advisor.has_model:
-        rec = advisor.search_rerank(
-            g,
-            rec,
-            seat=0,
-            choice_kind=None,
-            time_budget_ms=search_budget_ms,
-            client_only_actions=slot_map.get("client_only_actions"),
-        )
-    remapped = _remap_recommendation_slots(rec.get("recommendations", []), slot_map)
-    recs = [_resolve_recommended_target(advisor, item, slot_map) for item in remapped]
-    rec["recommendations"] = [item for item in recs if item is not None]
-    if not live and (snapshot.get("hero_power_used") or snapshot.get("hero_power_exhausted")):
-        rec["recommendations"] = [
-            r for r in rec["recommendations"] if (r.get("target") or {}).get("kind") != "hero_power"
-        ]
-    if live and can_simulate:
-        rec["combat_odds"]["opponent_observed_turn"] = seen_turn
+    if search_budget_ms > 0 and advisor.has_model and advisor._should_search_rerank(raw_rec, choice_kind=None):
+        def run_recruit_search() -> dict[str, Any]:
+            reranked = advisor.search_rerank(
+                g,
+                raw_rec,
+                seat=0,
+                choice_kind=None,
+                time_budget_ms=search_budget_ms,
+                client_only_actions=slot_map.get("client_only_actions"),
+                cancel_check=search_cancel_check,
+            )
+            return finalize_recruit_rec(reranked)
+
+        if search_sink is None:
+            rec = run_recruit_search()
+        else:
+            rec = finalize_recruit_rec(raw_rec)
+            search_sink(run_recruit_search)
+    else:
+        rec = finalize_recruit_rec(raw_rec)
     return {"game_view": game_view, "advice": rec, "positioning": position()}
 
 
@@ -1476,6 +1501,23 @@ class CoachAdvisor:
         exp_place = float(np.sum(pl_probs * np.arange(1, 9)))
         return float(val_f), exp_place
 
+    def _should_search_rerank(
+        self,
+        rec: dict[str, Any],
+        *,
+        choice_kind: str | None = None,
+    ) -> bool:
+        """Gate inference-time lookahead so confident policy picks are not overridden by noisy value estimates."""
+        recs = rec.get("recommendations") or []
+        if not self.has_model or len(recs) < 2:
+            return False
+        if choice_kind != "hero_select":
+            p0 = float(recs[0].get("prob") or 0.0)
+            p1 = float(recs[1].get("prob") or 0.0)
+            if p0 - p1 >= 0.35:
+                return False
+        return True
+
     def search_rerank(
         self,
         g: taverngym.Game,
@@ -1486,21 +1528,19 @@ class CoachAdvisor:
         time_budget_ms: int = 450,
         max_candidates: int = 4,
         client_only_actions: set[int] | None = None,
+        cancel_check: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
         """Bounded inference-time lookahead over already-verified legal Top-K candidates.
 
         Never introduces actions outside `rec["recommendations"]`. Evaluates Hero Select
-        (post-selection Turn-1 value/placement), Timewarp (full-visit value/placement), and
-        close recruit forks (when Top-1 and Top-2 probabilities are within 0.35).
+        (post-selection Turn-1 value/placement), close Timewarp choices, and close recruit
+        forks (when Top-1 and Top-2 probabilities are within 0.35).
         """
         recs = list(rec.get("recommendations") or [])
-        if not self.has_model or len(recs) < 2 or time_budget_ms <= 0:
+        if time_budget_ms <= 0 or not self._should_search_rerank(rec, choice_kind=choice_kind):
             return rec
-        if choice_kind is None:
-            p0 = float(recs[0].get("prob") or 0.0)
-            p1 = float(recs[1].get("prob") or 0.0)
-            if p0 - p1 >= 0.35:
-                return rec
+        if cancel_check is not None and cancel_check():
+            return rec
 
         t0 = time.perf_counter()
         deadline = t0 + max(0.05, time_budget_ms / 1000.0)
@@ -1513,6 +1553,8 @@ class CoachAdvisor:
         evaluated = 0
 
         for idx, item in enumerate(pool):
+            if cancel_check is not None and cancel_check():
+                return rec
             action = int(item["action"])
             prior_prob = float(item.get("prob") or 0.0)
             prior_term = 0.15 * float(np.log(max(prior_prob, 1e-6)))
@@ -1529,8 +1571,10 @@ class CoachAdvisor:
                 if choice_kind == "hero_select":
                     # Advance bots through hero select to evaluate the resulting Turn-1 state
                     for _ in range(64):
-                        if branch.is_over() or branch.needs_action(seat):
+                        if branch.is_over() or branch.needs_action(seat) or time.perf_counter() >= deadline:
                             break
+                        if cancel_check is not None and cancel_check():
+                            return rec
                         acted = False
                         for p in range(branch.num_players):
                             if p != seat and branch.needs_action(p):
@@ -1543,6 +1587,10 @@ class CoachAdvisor:
                     for _ in range(8):
                         if branch.is_over() or branch.turn != start_turn or not branch.needs_action(seat):
                             break
+                        if time.perf_counter() >= deadline:
+                            break
+                        if cancel_check is not None and cancel_check():
+                            return rec
                         v_b = json.loads(branch.view(seat))
                         if not v_b["me"].get("pending"):
                             break
@@ -1562,6 +1610,10 @@ class CoachAdvisor:
                     for _ in range(2):
                         if branch.is_over() or branch.turn != start_turn or not branch.needs_action(seat):
                             break
+                        if time.perf_counter() >= deadline:
+                            break
+                        if cancel_check is not None and cancel_check():
+                            return rec
                         m_b = np.frombuffer(branch.legal_mask(seat), dtype=np.uint8).astype(bool)
                         if m_b[:move_start].any():
                             m_b[move_start:] = False
@@ -1579,6 +1631,8 @@ class CoachAdvisor:
                             break
                         branch.step(seat, next_a)
 
+                if cancel_check is not None and cancel_check():
+                    return rec
                 val_after, exp_place_after = self._eval_value_and_placement(branch, seat=seat)
                 # Higher value and lower expected placement are better
                 score = 0.5 * val_after - 0.25 * exp_place_after + prior_term

@@ -313,3 +313,122 @@ def test_pyside6_main_window_and_overlay_controls():
         win.tray.hide()
         win.close()
         rt.shutdown()
+
+
+def test_runtime_snapshot_decouples_search_merges_positioning_and_drops_stale(tmp_path: Path, monkeypatch):
+    import threading
+    from training.coach import runtime as runtime_mod
+
+    rt = CoachRuntime(anchor=tmp_path, auto_load_model=False, auto_watch=False)
+    try:
+        gen = rt._watch_gen
+        search_started = threading.Event()
+        release_search = threading.Event()
+        pos_done = threading.Event()
+        updates: list[dict] = []
+        rt.subscribe(lambda st: updates.append(st))
+
+        def fake_analyze(advisor, snapshot, positioning_sink=None, search_budget_ms=0, search_sink=None, search_cancel_check=None):
+            turn = snapshot["turn"]
+            base_advice = {
+                "mode": "rl_hybrid",
+                "recommendations": [{"action": 1, "label_zh": f"纯策略T{turn}", "prob": 0.55}],
+                "search_used": False,
+            }
+            if search_sink is not None:
+                def run_search():
+                    search_started.set()
+                    release_search.wait(timeout=2.0)
+                    if search_cancel_check and search_cancel_check():
+                        return base_advice
+                    return {
+                        "mode": "rl_hybrid",
+                        "recommendations": [{"action": 2, "label_zh": f"搜索重排T{turn}", "prob": 0.45}],
+                        "search_used": True,
+                    }
+                search_sink(run_search)
+            if positioning_sink is not None:
+                def run_pos():
+                    pos_done.set()
+                    return {"improved": True, "best_order": [{"name_zh": f"站位T{turn}"}], "delta_win": 0.05}
+                positioning_sink(run_pos)
+            return {"game_view": {}, "advice": base_advice, "positioning": None}
+
+        monkeypatch.setattr(runtime_mod, "analyze_snapshot_state", fake_analyze)
+
+        # 1. _on_snapshot must return immediately without blocking on search
+        t0 = time.perf_counter()
+        rt._on_snapshot({"turn": 5, "phase": "recruit", "board": [], "shop": [], "hand": []}, gen)
+        assert (time.perf_counter() - t0) < 0.05
+
+        assert search_started.wait(timeout=2.0)
+        assert pos_done.wait(timeout=2.0)
+        # Fast pure-policy advice is already live while search is still running
+        deadline = time.perf_counter() + 2.0
+        while time.perf_counter() < deadline:
+            live = rt.get_state()["live"]
+            if live and live["analysis"].get("positioning") is not None:
+                break
+            time.sleep(0.01)
+        live_mid = rt.get_state()["live"]
+        assert live_mid["analysis"]["advice"]["recommendations"][0]["label_zh"] == "纯策略T5"
+        assert live_mid["analysis"]["positioning"]["best_order"][0]["name_zh"] == "站位T5"
+
+        # 2. When search completes for the same seq, it updates advice WITHOUT clobbering positioning
+        release_search.set()
+        deadline = time.perf_counter() + 2.0
+        while time.perf_counter() < deadline:
+            live = rt.get_state()["live"]
+            if live and live["analysis"]["advice"].get("search_used") is True:
+                break
+            time.sleep(0.01)
+        live_after = rt.get_state()["live"]
+        assert live_after["analysis"]["advice"]["recommendations"][0]["label_zh"] == "搜索重排T5"
+        assert live_after["analysis"]["positioning"]["best_order"][0]["name_zh"] == "站位T5"
+
+        # 3. Stale search from turn 6 must be cancelled/discarded when turn 7 arrives
+        search_started.clear()
+        release_search.clear()
+        rt._on_snapshot({"turn": 6, "phase": "recruit", "board": [], "shop": [], "hand": []}, gen)
+        assert search_started.wait(timeout=2.0)
+        rt._on_snapshot({"turn": 7, "phase": "recruit", "board": [], "shop": [], "hand": []}, gen)
+        release_search.set()
+        deadline = time.perf_counter() + 2.0
+        while time.perf_counter() < deadline:
+            live = rt.get_state()["live"]
+            if live and live["snapshot"]["turn"] == 7 and live["analysis"]["advice"].get("search_used") is True:
+                break
+            time.sleep(0.01)
+        live_final = rt.get_state()["live"]
+        assert live_final["snapshot"]["turn"] == 7
+        assert live_final["analysis"]["advice"]["recommendations"][0]["label_zh"] == "搜索重排T7"
+    finally:
+        rt.shutdown()
+
+
+def test_search_rerank_respects_timewarp_margin_and_cancel_check():
+    from training.coach.advisor import CoachAdvisor
+
+    adv = CoachAdvisor(device="cpu")
+    adv.model = object()  # satisfies has_model without loading weights
+    confident_tw = {
+        "recommendations": [
+            {"action": 30, "prob": 0.788},
+            {"action": 31, "prob": 0.212},
+        ]
+    }
+    assert adv._should_search_rerank(confident_tw, choice_kind="timewarp") is False
+    assert adv._should_search_rerank(confident_tw, choice_kind=None) is False
+    assert adv._should_search_rerank(confident_tw, choice_kind="hero_select") is True
+
+    close_tw = {
+        "recommendations": [
+            {"action": 30, "prob": 0.55},
+            {"action": 31, "prob": 0.45},
+        ]
+    }
+    assert adv._should_search_rerank(close_tw, choice_kind="timewarp") is True
+    # Cancelled search returns original rec untouched
+    out = adv.search_rerank(None, close_tw, choice_kind="timewarp", time_budget_ms=450, cancel_check=lambda: True)  # type: ignore[arg-type]
+    assert out is close_tw
+
