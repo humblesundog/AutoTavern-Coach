@@ -31,11 +31,18 @@ def main() -> None:
         required=True,
         help="Output JSON path passed to training.scripts.train --opponent-calibration.",
     )
+    ap.add_argument(
+        "--min-matches",
+        type=int,
+        default=10,
+        help="Minimum independent matches per tier before enabling quantile calibration (under-sampled tiers keep safe defaults).",
+    )
     args = ap.parse_args()
     summary = build_calibration_from_sources(
         video_jsonl_paths=args.video,
         opponent_library_paths=args.opponent_library,
         output_path=args.output,
+        min_matches_per_tier=args.min_matches,
     )
     print(json.dumps(summary, indent=2, ensure_ascii=False))
 

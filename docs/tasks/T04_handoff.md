@@ -155,3 +155,12 @@ $control = Join-Path $runRoot 't04-pfsp-s1041/checkpoints/latest.pt'
       - 三份实机 `Power.log`（450ms，`audit_ab_450_after.json`）：全部 `gate_l1.passed=true`（0 违例/0 报错）；`dec03` 450ms `choice_top1` 由 `0.2833` 恢复至 **`0.3000`**，`max` 延迟由 **`512.7ms → 426.3ms`**，`P95` 全在 `302.7–323.0ms`（`< 450ms`）；状态转移精确一致维持 **`751/787 (95.4%)`**。
       - `tests/test_desktop_coach.py` 新增异步解耦/合并/过期丢弃与 `timewarp` 边际门控回归测试。
   - **下一项**：进入 **Step 3**——① 利用充足 DeepSeek 额度批量解析 15–30 场 37.2 高分录像，补齐 `opponent_calibration_37_2.json` 二至六本真实样本（各本 ≥10 场独立对局）；② 用重打后的 `dist/AutoTavernCoach/AutoTavernCoach.exe` 进行 6–10 局真人实战并自动接入 DeepSeek 赛后分歧复盘。
+- **T04-M6（Step 3 落地：37.2 高分录像双通道校准池重建 + 实机 `Power.log` DeepSeek 自动复盘流水线） / 已完成验证 / Antigravity + DeepSeek**。
+  - **20 场 37.2 高分录像零泄漏采集与双通道共识标注**（严格排除留出录像 `BV1BekYz7EXC` 及既有 2 场，覆盖瓦莉拉、郭枫荷、衣锦夜行、墨衣、幻林、小孩无敌等跨主播 20 场完整对局，共 278 帧）：
+    - 实测纯全屏小图星数易差 1 星，改用 **6 区域 5 倍紫盾特写拼图 + DeepSeek Vision v3（读回合/金币/按钮）+ 金星/紫盾双通道 NCC 模板匹配（6 档模板自检边际 `0.38–0.47`）** 双通道共识融合，保留 143 条零非单调错误的高置信记录（`runs/video/train_annotations/batch_37_2_curves_consensus_train.jsonl`）。
+    - **盲抽 10 帧人工视觉核验**：**`10/10 (100.0%)`** 回合与星级全部精确匹配（远超 ≥90% 门槛）。
+  - **校准器升级与 37.2 对手曲线重建**：
+    - `training/rl/pressure.py` 与 `training/scripts/calibrate_opponents.py` 升级为按独立对局取各本首次到达回合（`min(turn)` 去重）并新增 `--min-matches 10` 门槛（欠样档位保持安全回退）。
+    - 重建 `runs/strategy_37_2/opponent_calibration_37_2.json` 并同步至 Google Drive（ID `1AeyzvnDhl4vWQQICki0o2jJ1wxq9S58X`）：独立对局覆盖 **二本 `10` / 三本 `9`（安全回退）/ 四本 `16` / 五本 `19` / 六本 `21`**（共 `177` 条训练录像 + `56` 条真实战斗观察，0 留出泄漏）；新校准曲线 `scaling {2:3, 3:4, 4:6, 5:7, 6:9}` / `economy {2:4, 3:5, 4:6, 5:7, 6:10}` / `tempo {2:4, 3:6, 4:7, 5:8, 6:11}`（五/六本节奏较旧曲线提前 3–4 回合，更贴近 37.2 高分实况）。
+  - **实机 `Power.log` 自动赛后分歧复盘脚本**：新增 `scripts/deepseek_powerlog_review.py`（只读解析本机日志，对比 `0ms` 与 `450ms` 建议与玩家实际确认动作，脱敏输出结构化 JSON + DeepSeek 归因报告），已在 12 月 5 日与 12 月 6 日实机日志端到端跑通（`runs/deepseek/2026-12-07/powerlog_review_dec{05,06}.md`）。
+  - **下一项**：进入 **Step 4（Stage 3 异构对手池对照试跑）**——修复 `training/rl/ppo_trainer.py` 每批单 PFSP 快照抽样、支持注入多源外部对手池，在 Colab L4 上使用本次重建并同步的 `opponent_calibration_37_2.json` 从 `iter_00042.pt` 做控制变量两臂对比；同时欢迎用新版 `AutoTavernCoach.exe` 打 6–10 局实机对局并跑 `scripts/deepseek_powerlog_review.py` 复盘。

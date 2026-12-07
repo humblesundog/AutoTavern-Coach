@@ -45,18 +45,33 @@ def build_calibration_from_sources(
     video_jsonl_paths: list[str | Path] | None = None,
     opponent_library_paths: list[str | Path] | None = None,
     output_path: str | Path | None = None,
+    *,
+    min_matches_per_tier: int = 3,
 ) -> dict[str, Any]:
     """Calibrate opponent tier-upgrade curves from train-split video records & combat-observed logs.
 
     Strictly ignores validation/holdout splits in video files so held-out evaluation never leaks
-    into training opponent curves.
+    into training opponent curves. When records carry `recording_id`/`match_id`, deduplicates per
+    independent match using the earliest observed turn at each tier so multi-frame stays do not
+    bias upgrade timing or inflate sample counts.
     """
     tier_turns: dict[int, list[int]] = {t: [] for t in range(2, 7)}
+    tier_match_min_turn: dict[int, dict[str, int]] = {t: {} for t in range(2, 7)}
     turn_board_stats: dict[int, list[float]] = {}
     video_rows_used = 0
     video_rows_skipped_split = 0
     opp_rows_used = 0
     sources: list[str] = []
+
+    def _record_tier_turn(tier: int, turn: int, match_key: str | None) -> None:
+        if not (2 <= tier <= 6 and turn >= 1):
+            return
+        if match_key:
+            prev = tier_match_min_turn[tier].get(match_key)
+            if prev is None or turn < prev:
+                tier_match_min_turn[tier][match_key] = turn
+        else:
+            tier_turns[tier].append(turn)
 
     for raw_p in video_jsonl_paths or []:
         p = Path(raw_p)
@@ -76,15 +91,18 @@ def build_calibration_from_sources(
             after = row.get("after") or {}
             t_before = row.get("tier_before", before.get("tier"))
             t_after = row.get("tier_after", after.get("tier"))
+            rec_id = row.get("recording_id") or row.get("match_id")
+            match_key = f"vid:{rec_id}" if rec_id else None
             if isinstance(turn, int) and turn >= 1:
                 if row.get("kind") == "upgrade" and isinstance(t_after, int) and 2 <= t_after <= 6:
-                    tier_turns[t_after].append(turn)
+                    _record_tier_turn(t_after, turn, match_key)
                 elif isinstance(t_before, int) and 2 <= t_before <= 6:
-                    tier_turns[t_before].append(turn)
+                    _record_tier_turn(t_before, turn, match_key)
                 board = before.get("board") or []
                 if board:
                     total_stats = sum(int(m.get("atk", 0)) + int(m.get("hp", 0)) for m in board)
-                    turn_board_stats.setdefault(turn, []).append(float(total_stats))
+                    if total_stats > 0:
+                        turn_board_stats.setdefault(turn, []).append(float(total_stats))
 
     for raw_p in opponent_library_paths or []:
         p = Path(raw_p)
@@ -102,25 +120,36 @@ def build_calibration_from_sources(
                 continue
             opp_rows_used += 1
             tier = int(rec.get("tier", 0))
-            if 2 <= tier <= 6 and turn >= 1:
-                tier_turns[tier].append(turn)
+            m_id = rec.get("match_id") or rec.get("game_id")
+            o_id = rec.get("opponent_id") or rec.get("player_id")
+            match_key = f"opp:{m_id}:{o_id}" if m_id else None
+            _record_tier_turn(tier, turn, match_key)
             board = rec.get("board") or []
             if board and turn >= 1:
                 total_stats = sum(int(m.get("atk", 0)) + int(m.get("hp", 0)) for m in board)
-                turn_board_stats.setdefault(turn, []).append(float(total_stats))
+                if total_stats > 0:
+                    turn_board_stats.setdefault(turn, []).append(float(total_stats))
 
+    min_req = max(1, int(min_matches_per_tier))
     calibrated: dict[str, dict[int, int]] = {k: dict(v) for k, v in DEFAULT_TIERS.items()}
     tier_sample_counts: dict[str, int] = {}
+    independent_matches_per_tier: dict[str, int] = {}
+    calibrated_tiers: dict[str, bool] = {}
     for tier in range(2, 7):
-        samples = sorted(tier_turns[tier])
+        match_turns = list(tier_match_min_turn[tier].values())
+        samples = sorted(tier_turns[tier] + match_turns)
         tier_sample_counts[str(tier)] = len(samples)
-        if len(samples) >= 3:
+        independent_matches_per_tier[str(tier)] = len(match_turns)
+        if len(samples) >= min_req:
             arr = np.asarray(samples, dtype=np.float64)
             # Fast-leveling (scaling) = 25th pct, balanced (economy) = median, tempo = 75th pct
             q25, q50, q75 = np.quantile(arr, (0.25, 0.50, 0.75))
             calibrated["scaling"][tier] = max(tier, int(round(q25)))
             calibrated["economy"][tier] = max(calibrated["scaling"][tier], int(round(q50)))
             calibrated["tempo"][tier] = max(calibrated["economy"][tier], int(round(q75)))
+            calibrated_tiers[str(tier)] = True
+        else:
+            calibrated_tiers[str(tier)] = False
 
     # Enforce monotone upgrade turns across tiers 2..6
     for profile in ("scaling", "economy", "tempo"):
@@ -132,6 +161,9 @@ def build_calibration_from_sources(
     summary = {
         "tiers": {p: {str(k): v for k, v in d.items()} for p, d in calibrated.items()},
         "tier_sample_counts": tier_sample_counts,
+        "independent_matches_per_tier": independent_matches_per_tier,
+        "calibrated_tiers": calibrated_tiers,
+        "min_matches_per_tier": min_req,
         "turn_median_board_stats": {
             str(t): round(float(np.median(vals)), 1) for t, vals in sorted(turn_board_stats.items())
         },

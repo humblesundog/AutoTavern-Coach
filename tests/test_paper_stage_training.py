@@ -132,6 +132,22 @@ def test_calibration_excludes_holdout_and_fast_pressure_is_legal(tmp_path):
     assert loaded["scaling"][2] <= loaded["economy"][2] <= loaded["tempo"][2] <= 3
     assert loaded["scaling"][3] <= loaded["economy"][3] <= loaded["tempo"][3] <= 6
 
+    # Independent match deduplication & min_matches_per_tier gate
+    dedup_vid = tmp_path / "dedup_video.jsonl"
+    dedup_rows = [
+        # Same recording_id staying at tier 4 on turns 6, 7, 8, 9 must count as ONE match (min turn=6)
+        {"split": "train", "recording_id": "m1", "turn": 6, "tier_before": 4},
+        {"split": "train", "recording_id": "m1", "turn": 7, "tier_before": 4},
+        {"split": "train", "recording_id": "m1", "turn": 8, "tier_before": 4},
+        {"split": "train", "recording_id": "m1", "turn": 9, "tier_before": 4},
+        {"split": "train", "recording_id": "m2", "turn": 7, "tier_before": 4},
+    ]
+    dedup_vid.write_text("\n".join(json.dumps(r) for r in dedup_rows) + "\n", encoding="utf-8")
+    dedup_summary = build_calibration_from_sources([dedup_vid], [], min_matches_per_tier=3)
+    assert dedup_summary["independent_matches_per_tier"]["4"] == 2
+    assert dedup_summary["tier_sample_counts"]["4"] == 2
+    assert dedup_summary["calibrated_tiers"]["4"] is False  # falls back safely when < min_matches_per_tier
+
     # Smoke fast_pressure_action directly on a live BatchEnv observation
     layout = ObsLayout.from_engine()
     env = taverngym.BatchEnv(n_games=2, seed=77, controlled=(0,), threads=2)
