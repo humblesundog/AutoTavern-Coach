@@ -65,7 +65,7 @@ class PFSPPool:
         self.pfsp_power = pfsp_power
         self.rng = np.random.default_rng(seed)
         self.snapshots: list[LeagueSnapshot] = []
-        self._active_ids: list[str | None] = []
+        self._active_ids: list[tuple[str, str] | None] = []
         self._opponent_models: list[EntityTransformer] = []
 
     def add_snapshot(
@@ -97,7 +97,7 @@ class PFSPPool:
             )
         )
         n_pinned = sum(1 for s in self.snapshots if s.pinned)
-        effective_max = max(self.max_size, n_pinned + 2)
+        effective_max = max(self.max_size, n_pinned + 2) if n_pinned else max(1, self.max_size)
         while len(self.snapshots) > effective_max:
             unpinned = [i for i, s in enumerate(self.snapshots) if not s.pinned]
             if len(unpinned) > 1:
@@ -116,6 +116,8 @@ class PFSPPool:
         snap_id: str | None = None,
         pinned: bool = True,
         strict_contract: bool = True,
+        expected_model_cfg: Any | None = None,
+        expected_shapes: dict[str, tuple[int, ...]] | None = None,
     ) -> tuple[str, str]:
         """Load a Gate-G2-verified checkpoint into the PFSP pool as a pinned heterogeneous opponent."""
         path = Path(ckpt_path)
@@ -124,6 +126,38 @@ class PFSPPool:
             if existing.sha256 and existing.sha256 == digest:
                 return existing.snap_id, digest
         model, payload = load_checkpoint(path, device="cpu", strict_contract=strict_contract)
+        if expected_model_cfg is not None:
+            structural_fields = (
+                "d_model",
+                "n_layers",
+                "n_heads",
+                "d_ff",
+                "card_id_dim",
+                "text_emb_dim",
+                "use_text_emb",
+                "opponent_slot_encoding",
+            )
+            cfg_diffs = {
+                f: (getattr(model.cfg, f, None), getattr(expected_model_cfg, f, None))
+                for f in structural_fields
+                if getattr(model.cfg, f, None) != getattr(expected_model_cfg, f, None)
+            }
+            if cfg_diffs:
+                raise ValueError(f"Seed-pool checkpoint {path} ModelConfig mismatch with learner: {cfg_diffs}")
+        if expected_shapes is not None:
+            snap_shapes = {k: tuple(v.shape) for k, v in model.state_dict().items()}
+            if snap_shapes != expected_shapes:
+                missing = sorted(set(expected_shapes) - set(snap_shapes))
+                extra = sorted(set(snap_shapes) - set(expected_shapes))
+                shape_mismatches = {
+                    k: (snap_shapes[k], expected_shapes[k])
+                    for k in sorted(expected_shapes.keys() & snap_shapes.keys())
+                    if snap_shapes[k] != expected_shapes[k]
+                }
+                raise ValueError(
+                    f"Seed-pool checkpoint {path} architecture mismatch with learner model "
+                    f"(missing={missing}, extra={extra}, shape_mismatches={shape_mismatches})"
+                )
         sid = snap_id or f"seed_{path.stem}_{digest[:8]}"
         added_id = self.add_snapshot(
             model,
@@ -180,10 +214,11 @@ class PFSPPool:
         chosen: list[tuple[EntityTransformer, str]] = []
         for slot_idx, snap_idx in enumerate(indices[:k]):
             snap = self.snapshots[snap_idx]
-            if self._active_ids[slot_idx] != snap.snap_id:
+            active_key = (snap.snap_id, snap.sha256)
+            if self._active_ids[slot_idx] != active_key:
                 self._opponent_models[slot_idx].load_state_dict(snap.state_dict, strict=True)
                 self._opponent_models[slot_idx].eval()
-                self._active_ids[slot_idx] = snap.snap_id
+                self._active_ids[slot_idx] = active_key
             chosen.append((self._opponent_models[slot_idx], snap.snap_id))
         return chosen
 

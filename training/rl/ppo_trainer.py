@@ -207,15 +207,13 @@ class PPOTrainer:
             return
         expected_shapes = {k: tuple(v.shape) for k, v in self.model.state_dict().items()}
         for sp in self._seed_pool_paths:
-            snap_id, _ = self.league.add_checkpoint(sp, pinned=True, strict_contract=True)
-            snap = next(s for s in self.league.snapshots if s.snap_id == snap_id)
-            snap_shapes = {k: tuple(v.shape) for k, v in snap.state_dict.items()}
-            if snap_shapes != expected_shapes:
-                raise ValueError(
-                    f"Seed-pool checkpoint {sp} architecture mismatch with learner model "
-                    f"(missing={sorted(set(expected_shapes) - set(snap_shapes))}, "
-                    f"extra={sorted(set(snap_shapes) - set(expected_shapes))})"
-                )
+            self.league.add_checkpoint(
+                sp,
+                pinned=True,
+                strict_contract=True,
+                expected_model_cfg=self.model.cfg,
+                expected_shapes=expected_shapes,
+            )
         self._seed_pool_loaded = True
 
     def resume_if_available(self, resume_path: str | Path | None = "auto") -> bool:

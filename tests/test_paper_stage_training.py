@@ -353,9 +353,29 @@ def test_seed_pool_multi_snapshot_pfsp_observability_and_resume(tmp_path):
     for k, tensor in resumed.model.state_dict().items():
         torch.testing.assert_close(tensor, full.model.state_dict()[k], rtol=0, atol=0)
 
-    # Guard: resuming with a different seed_pool must fail fast
+    # Guard: resuming with a different seed_pool path list must fail fast
     bad = make_trainer("resumed_hetero", [seed_paths[0], seed_paths[1]])
     with pytest.raises(RuntimeError, match="seed_pool"):
         bad.resume_if_available("auto")
+
+    # Guard: resuming with tampered bytes at the SAME seed_pool path must fail digest check
+    orig_bytes = Path(seed_paths[2]).read_bytes()
+    try:
+        Path(seed_paths[2]).write_bytes(Path(seed_paths[1]).read_bytes())
+        tampered = make_trainer("resumed_hetero", [seed_paths[0], seed_paths[1], seed_paths[2], seed_paths[0]])
+        with pytest.raises(RuntimeError, match="original seed_pool"):
+            tampered.resume_if_available("auto")
+    finally:
+        Path(seed_paths[2]).write_bytes(orig_bytes)
+
+    # Guard: max_size=1 with 0 pinned seeds must respect max_size=1
+    from training.rl.league import PFSPPool
+
+    tiny = PFSPPool(max_size=1)
+    lin = torch.nn.Linear(1, 1, bias=False)
+    tiny.add_snapshot(lin, 0)
+    tiny.add_snapshot(lin, 1)
+    assert len(tiny.snapshots) == 1
+
 
 
