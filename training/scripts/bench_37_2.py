@@ -580,6 +580,10 @@ def generate_simulator_cases(
     return cases
 
 
+def _norm_source(url: str) -> str:
+    return url.strip().lower().split("?", 1)[0].rstrip("/")
+
+
 def collect_train_video_exclusions(train_dir: Path | None) -> tuple[set[str], set[str], set[str]]:
     """Load recording_ids, match_ids, and video sources already used in training to enforce zero leakage."""
     rec_ids: set[str] = set()
@@ -592,13 +596,14 @@ def collect_train_video_exclusions(train_dir: Path | None) -> tuple[set[str], se
             if not line.strip():
                 continue
             row = json.loads(line)
-            if row.get("split") == "train":
+            split_val = str(row.get("split") or "train").strip().lower()
+            if split_val == "train":
                 if row.get("recording_id"):
-                    rec_ids.add(str(row["recording_id"]))
+                    rec_ids.add(str(row["recording_id"]).strip().lower())
                 if row.get("match_id"):
-                    match_ids.add(str(row["match_id"]))
+                    match_ids.add(str(row["match_id"]).strip().lower())
                 if row.get("source"):
-                    sources.add(str(row["source"]).rstrip("/"))
+                    sources.add(_norm_source(str(row["source"])))
     return rec_ids, match_ids, sources
 
 
@@ -628,11 +633,11 @@ def ingest_curated_holdout_video_cases(
             raw_items = [json.loads(path.read_text(encoding="utf-8"))]
 
         for row_i, row in enumerate(raw_items):
-            if row.get("split") == "train":
+            if str(row.get("split") or "").strip().lower() == "train":
                 raise ValueError(f"Refusing train-split video record from {path}")
-            src = str(row.get("source") or "").rstrip("/")
-            rid = str(row.get("recording_id") or "")
-            mid = str(row.get("match_id") or "")
+            src = _norm_source(str(row.get("source") or ""))
+            rid = str(row.get("recording_id") or "").strip().lower()
+            mid = str(row.get("match_id") or "").strip().lower()
             if (rid and rid in rec_ex) or (mid and mid in match_ex) or (src and src in src_ex):
                 raise ValueError(f"Video leakage detected: {rid or mid or src} already used in {exclude_train_dir}")
 
@@ -766,7 +771,11 @@ def extract_video_modal_cases(
     from scripts.deepseek_video_annotate import CatalogMatcher
 
     rec_ex, match_ex, src_ex = collect_train_video_exclusions(exclude_train_dir)
-    if recording_id in rec_ex or match_id in match_ex or source.rstrip("/") in src_ex:
+    if (
+        recording_id.strip().lower() in rec_ex
+        or match_id.strip().lower() in match_ex
+        or _norm_source(source) in src_ex
+    ):
         raise ValueError(f"Refusing leaked video already present in training split: {recording_id}/{match_id}/{source}")
 
     matcher = CatalogMatcher()
@@ -932,6 +941,11 @@ def score_benchmark(
                     full_rec = advisor.search_rerank(
                         game, full_rec, seat=seat, choice_kind=ck, time_budget_ms=search_budget_ms,
                     )
+            shop_empty = (
+                len(row["snapshot"].get("shop") or []) == 0
+                if row.get("snapshot") is not None
+                else len(json.loads(game.view(seat))["me"].get("shop") or []) == 0
+            )
             for r in full_rec["recommendations"]:
                 a = int(r["action"])
                 if a not in allowed:
@@ -939,8 +953,8 @@ def score_benchmark(
                 if row.get("snapshot") is not None and slots is not None:
                     if _rec_uses_locked_hand(a, row["snapshot"], slots, layout):
                         safety["locked_hand"] += 1
-                    if row.get("turn") == 1 and a == layout.a_refresh and len(row["snapshot"].get("shop") or []) == 0:
-                        safety["turn1_empty_refresh"] += 1
+                if row.get("turn") == 1 and a == layout.a_refresh and shop_empty:
+                    safety["turn1_empty_refresh"] += 1
 
             # 2) Apples-to-apples ranking strictly over oracle-compared actions
             cmp_rec = advisor.recommend(game, seat=seat, allowed_actions=compared, top_k=len(compared), include_combat=False)

@@ -71,18 +71,18 @@ def read_key() -> str | None:
     return _read_setting("DEEPSEEK_API_KEY") or None
 
 
-def build_prompt(job: str) -> str:
+def build_prompt(job: str, extras: list[str] | None = None) -> str:
     tasks = (ROOT / TASKS).read_text(encoding="utf-8")
     spec = tasks.split(f"## 工单 {job}\n", 1)[1].split("\n## ", 1)[0].strip()
     sections = [spec]
-    for name in CONTEXT[job]:
+    for name in (*CONTEXT[job], *(extras or [])):
         source = (ROOT / name).resolve()
         if not source.is_relative_to(ROOT.resolve()):
             raise ValueError(f"Review context escapes the repository: {name}")
         sections.append(f"\n--- {name} ---\n{source.read_text(encoding='utf-8-sig')}")
     prompt = "\n".join(sections)
-    if len(prompt.encode("utf-8")) > 160_000:
-        raise ValueError("Review input exceeds 160 KB; reduce the task context before sending")
+    if len(prompt.encode("utf-8")) > 200_000:
+        raise ValueError("Review input exceeds 200 KB; reduce the task context before sending")
     return prompt
 
 
@@ -122,13 +122,14 @@ def run(job: str, prompt: str, output: Path, key: str) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("job", choices=CONTEXT)
+    parser.add_argument("--extra", action="append", default=[], help="Additional repo-relative context files")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     try:
-        prompt = build_prompt(args.job)
+        prompt = build_prompt(args.job, extras=args.extra)
         if args.dry_run:
-            result = {"job": args.job, "files": [TASKS, *CONTEXT[args.job]],
+            result = {"job": args.job, "files": [TASKS, *CONTEXT[args.job], *args.extra],
                       "input_bytes": len(prompt.encode("utf-8")), "key_available": bool(read_key())}
         else:
             if args.output is None:
