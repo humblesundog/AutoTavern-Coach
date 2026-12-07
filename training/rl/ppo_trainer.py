@@ -22,7 +22,7 @@ from training.data.obs_parser import ObsLayout
 from training.eval.arena import evaluate_vs_bots
 from training.models.checkpoint import load_checkpoint, save_checkpoint
 from training.models.entity_transformer import EntityTransformer
-from training.rl.league import OpponentLibraryAdapter, PFSPPool
+from training.rl.league import OpponentLibraryAdapter, PFSPPool, file_sha256
 from training.rl.pressure import fast_pressure_action, load_opponent_calibration, pressure_action
 from training.rl.rollout_buffer import AsyncSlotRolloutBuffer, FlatBatch
 
@@ -153,6 +153,19 @@ class PPOTrainer:
             pfsp_power=cfg.ppo.pfsp_power,
             seed=cfg.ppo.seed + 17,
         )
+        self._pfsp_seat_masks: list[np.ndarray] = [
+            seat_ids == int(s) for s in sorted(set(seat_ids[self.pfsp_slot_mask].tolist()))
+        ]
+        self._opp_seat_masks: list[np.ndarray] = [
+            seat_ids == int(s) for s in sorted(set(seat_ids[self.opp_slot_mask].tolist()))
+        ]
+        self._seed_pool_paths: list[Path] = [Path(p) for p in cfg.ppo.seed_pool if str(p).strip()]
+        self._seed_pool_digests: list[str] = []
+        for sp in self._seed_pool_paths:
+            if not sp.is_file():
+                raise FileNotFoundError(f"Seed-pool checkpoint not found: {sp}")
+            self._seed_pool_digests.append(file_sha256(sp))
+        self._seed_pool_loaded = False
         self.opp_library = OpponentLibraryAdapter(
             cfg.ppo.opponent_library_path or None, require_combat_observation=True,
             patch_version=taverngym.game_version(),
@@ -189,6 +202,22 @@ class PPOTrainer:
     def request_stop(self) -> None:
         self._stop_requested = True
 
+    def _ensure_seed_pool_loaded(self) -> None:
+        if self._seed_pool_loaded:
+            return
+        expected_shapes = {k: tuple(v.shape) for k, v in self.model.state_dict().items()}
+        for sp in self._seed_pool_paths:
+            snap_id, _ = self.league.add_checkpoint(sp, pinned=True, strict_contract=True)
+            snap = next(s for s in self.league.snapshots if s.snap_id == snap_id)
+            snap_shapes = {k: tuple(v.shape) for k, v in snap.state_dict.items()}
+            if snap_shapes != expected_shapes:
+                raise ValueError(
+                    f"Seed-pool checkpoint {sp} architecture mismatch with learner model "
+                    f"(missing={sorted(set(expected_shapes) - set(snap_shapes))}, "
+                    f"extra={sorted(set(snap_shapes) - set(expected_shapes))})"
+                )
+        self._seed_pool_loaded = True
+
     def resume_if_available(self, resume_path: str | Path | None = "auto") -> bool:
         """Resume from latest checkpoint (essential for Google Colab reconnects)."""
         if not resume_path:
@@ -212,6 +241,8 @@ class PPOTrainer:
                     raise RuntimeError(f"Recovery checkpoint uses a different {key}; use its original recipe")
             if extra.get("anchor_digest") != self._anchor_digest:
                 raise RuntimeError("Recovery requires the original KL anchor checkpoint")
+            if extra.get("seed_pool_digests", []) != self._seed_pool_digests:
+                raise RuntimeError("Recovery requires the original seed_pool checkpoints")
         self.model.load_state_dict(loaded_model.state_dict(), strict=True)
         if payload.get("optimizer_state"):
             self.optimizer.load_state_dict(payload["optimizer_state"])
@@ -222,8 +253,11 @@ class PPOTrainer:
         self.best_eval_place = float(metrics.get("best_eval_place", metrics.get("bc_avg_place") or 9.0))
         if league_state is not None:
             self.league.load_state_dict(league_state)
+            self._seed_pool_loaded = True
         else:
-            self.league.add_snapshot(self.model, self.iteration)
+            self._ensure_seed_pool_loaded()
+            if not any(not s.pinned for s in self.league.snapshots):
+                self.league.add_snapshot(self.model, self.iteration)
         return True
 
     def _cosine_lr(self, it: int) -> float:
@@ -242,6 +276,7 @@ class PPOTrainer:
 
     @torch.no_grad()
     def _collect_rollout(self) -> tuple[FlatBatch | None, dict[str, Any]]:
+        self._ensure_seed_pool_loaded()
         self.model.eval()
         self.buffer.reset_batch()
         mixed_strong = self.cfg.ppo.opponent_mix == "mixed_strong"
@@ -250,6 +285,8 @@ class PPOTrainer:
 
         opp_placements: list[int] = []
         pfsp_results: list[tuple[str, list[int], list[int]]] = []
+        pfsp_draw_counts: dict[str, int] = {}
+        pfsp_places_total: dict[str, list[int]] = {}
         n_learner_acts = 0
         n_freeze_move = 0
         n_loop_penalized = 0
@@ -263,22 +300,49 @@ class PPOTrainer:
         while True:
             cohorts_collected += 1
             cohort_idx = cohorts_collected - 1
+            slot_pfsp_id: dict[int, str] = {}
+            unique_pfsp_groups: list[tuple[EntityTransformer, np.ndarray]] = []
+            opp_model: EntityTransformer | None = None
+
             if mixed_strong:
-                pfsp_model, pfsp_id = self.league.sample_opponent(self.model, self.device)
-                opp_model = pfsp_model
-                opp_id = f"mixed_strong:{pfsp_id}"
+                n_pfsp_seats = max(1, len(self._pfsp_seat_masks))
+                pfsp_pairs = self.league.sample_opponents(self.model, self.device, k=n_pfsp_seats)
+                opp_id = "mixed_strong:" + ",".join(sid for _, sid in pfsp_pairs)
+                grouped: dict[str, tuple[EntityTransformer, np.ndarray]] = {}
+                for seat_j, (p_model, p_sid) in enumerate(pfsp_pairs):
+                    seat_mask = self._pfsp_seat_masks[seat_j] if seat_j < len(self._pfsp_seat_masks) else self.pfsp_slot_mask
+                    pfsp_draw_counts[p_sid] = pfsp_draw_counts.get(p_sid, 0) + 1
+                    for s_raw in np.flatnonzero(seat_mask):
+                        slot_pfsp_id[int(s_raw)] = p_sid
+                    if p_sid in grouped:
+                        grouped[p_sid] = (grouped[p_sid][0], grouped[p_sid][1] | seat_mask)
+                    else:
+                        grouped[p_sid] = (p_model, seat_mask.copy())
+                unique_pfsp_groups = list(grouped.values())
             elif self.cfg.ppo.pressure_opponents:
                 opp_model = self.anchor_model
-                pfsp_id = ""
                 opp_id = "fixed_anchor_and_pressure" if self.cfg.ppo.anchor_opponent else "pressure_tempo_economy"
+            elif self._opp_seat_masks:
+                pfsp_pairs = self.league.sample_opponents(self.model, self.device, k=len(self._opp_seat_masks))
+                opp_id = ",".join(sid for _, sid in pfsp_pairs) if len(pfsp_pairs) > 1 else pfsp_pairs[0][1]
+                grouped = {}
+                for seat_j, (p_model, p_sid) in enumerate(pfsp_pairs):
+                    seat_mask = self._opp_seat_masks[seat_j]
+                    pfsp_draw_counts[p_sid] = pfsp_draw_counts.get(p_sid, 0) + 1
+                    for s_raw in np.flatnonzero(seat_mask):
+                        slot_pfsp_id[int(s_raw)] = p_sid
+                    if p_sid in grouped:
+                        grouped[p_sid] = (grouped[p_sid][0], grouped[p_sid][1] | seat_mask)
+                    else:
+                        grouped[p_sid] = (p_model, seat_mask.copy())
+                unique_pfsp_groups = list(grouped.values())
             else:
-                opp_model, opp_id = self.league.sample_opponent(self.model, self.device)
-                pfsp_id = opp_id
+                opp_id = "self_latest"
             last_opp_id = opp_id
 
             remaining = np.ones(self.env.n_slots, dtype=bool)
             cohort_learner_start = len(self.buffer.completed_placements)
-            cohort_pfsp_places: list[int] = []
+            cohort_pfsp_places_by_id: dict[str, list[int]] = {}
             rollout_seed = None
             if complete:
                 seed_key = (
@@ -379,20 +443,22 @@ class PPOTrainer:
                         else:
                             actions[s_int] = act_fast
 
-                    # 2c) PFSP snapshot seats (+ pending fallbacks from curve seats)
-                    p_idx = np.flatnonzero(ready & self.pfsp_slot_mask)
-                    if fallback_pfsp:
-                        p_idx = np.concatenate([p_idx, np.asarray(fallback_pfsp, dtype=p_idx.dtype)]) if p_idx.size else np.asarray(fallback_pfsp, dtype=np.int64)
-                    if p_idx.size > 0:
-                        f_t = torch.from_numpy(obs["features"][p_idx]).to(self.device)
-                        c_t = torch.from_numpy(obs["cards"][p_idx]).to(self.device)
-                        m_t = torch.from_numpy(obs["action_mask"][p_idx]).to(self.device)
-                        with torch.autocast(device_type=self.device.type, dtype=self.amp_dtype, enabled=self.use_bf16):
-                            p_act, _, _, _ = opp_model.act(f_t, c_t, m_t, deterministic=False)
-                        actions[p_idx] = p_act.cpu().numpy()
-                else:
+                    # 2c) Distinct PFSP snapshot seats (+ pending fallbacks from curve seats)
+                    for grp_i, (p_model, grp_mask) in enumerate(unique_pfsp_groups):
+                        p_idx = np.flatnonzero(ready & grp_mask)
+                        if grp_i == 0 and fallback_pfsp:
+                            fb_arr = np.asarray(fallback_pfsp, dtype=np.int64)
+                            p_idx = np.concatenate([p_idx, fb_arr]) if p_idx.size else fb_arr
+                        if p_idx.size > 0:
+                            f_t = torch.from_numpy(obs["features"][p_idx]).to(self.device)
+                            c_t = torch.from_numpy(obs["cards"][p_idx]).to(self.device)
+                            m_t = torch.from_numpy(obs["action_mask"][p_idx]).to(self.device)
+                            with torch.autocast(device_type=self.device.type, dtype=self.amp_dtype, enabled=self.use_bf16):
+                                p_act, _, _, _ = p_model.act(f_t, c_t, m_t, deterministic=False)
+                            actions[p_idx] = p_act.cpu().numpy()
+                elif self.cfg.ppo.pressure_opponents:
                     o_idx = np.flatnonzero(ready & self.opp_slot_mask)
-                    if o_idx.size > 0 and self.cfg.ppo.pressure_opponents:
+                    if o_idx.size > 0:
                         games = {}
                         active_anchors = self.anchor_slot_mask[o_idx] if self.cfg.ppo.anchor_opponent else np.zeros_like(o_idx, dtype=bool)
                         for slot in o_idx[~active_anchors]:
@@ -409,13 +475,23 @@ class PPOTrainer:
                                 tiers=self.calibrated_tiers,
                             )
                         o_idx = o_idx[active_anchors]
-                    if o_idx.size > 0:
+                    if o_idx.size > 0 and opp_model is not None:
                         f_t = torch.from_numpy(obs["features"][o_idx]).to(self.device)
                         c_t = torch.from_numpy(obs["cards"][o_idx]).to(self.device)
                         m_t = torch.from_numpy(obs["action_mask"][o_idx]).to(self.device)
                         with torch.autocast(device_type=self.device.type, dtype=self.amp_dtype, enabled=self.use_bf16):
                             o_act, _, _, _ = opp_model.act(f_t, c_t, m_t, deterministic=False)
                         actions[o_idx] = o_act.cpu().numpy()
+                else:
+                    for p_model, grp_mask in unique_pfsp_groups:
+                        o_idx = np.flatnonzero(ready & grp_mask)
+                        if o_idx.size > 0:
+                            f_t = torch.from_numpy(obs["features"][o_idx]).to(self.device)
+                            c_t = torch.from_numpy(obs["cards"][o_idx]).to(self.device)
+                            m_t = torch.from_numpy(obs["action_mask"][o_idx]).to(self.device)
+                            with torch.autocast(device_type=self.device.type, dtype=self.amp_dtype, enabled=self.use_bf16):
+                                o_act, _, _, _ = p_model.act(f_t, c_t, m_t, deterministic=False)
+                            actions[o_idx] = o_act.cpu().numpy()
 
                 rewards, dones, info = self.env.step(actions)
                 adj_rewards = rewards.astype(np.float32, copy=True)
@@ -433,14 +509,17 @@ class PPOTrainer:
                     self._slot_moves[sd] = 0
                     self._slot_prev_move[sd] = None
 
-                # Track opponent placements for PFSP winrate update
+                # Track per-opponent placements for PFSP winrate update & observability
                 o_mask_track = self.pfsp_slot_mask if mixed_strong else self.opp_slot_mask
                 o_done = np.flatnonzero(dones & o_mask_track & remaining)
                 for s in o_done:
                     pl = int(info["placement"][s])
                     if 1 <= pl <= 8:
                         opp_placements.append(pl)
-                        cohort_pfsp_places.append(pl)
+                        sid = slot_pfsp_id.get(int(s), "")
+                        if sid:
+                            cohort_pfsp_places_by_id.setdefault(sid, []).append(pl)
+                            pfsp_places_total.setdefault(sid, []).append(pl)
 
                 if complete:
                     remaining &= ~dones
@@ -453,10 +532,11 @@ class PPOTrainer:
             if complete and self.buffer.orphan_terminals:
                 raise RuntimeError("Complete-episode batch lost terminal attribution")
 
-            if pfsp_id and cohort_pfsp_places:
+            if cohort_pfsp_places_by_id:
                 cohort_l_places = self.buffer.completed_placements[cohort_learner_start:]
                 if cohort_l_places:
-                    pfsp_results.append((pfsp_id, cohort_l_places, cohort_pfsp_places))
+                    for sid, places in cohort_pfsp_places_by_id.items():
+                        pfsp_results.append((sid, cohort_l_places, places))
 
             if target_steps <= 0 or self.buffer.n_transitions >= target_steps or self._stop_requested:
                 break
@@ -502,6 +582,19 @@ class PPOTrainer:
             "native_bot": max(0, 8 - len(self.controlled)),
         }
 
+        pfsp_opponents_sampled = [
+            {
+                "id": sid,
+                "sha256": self.league.snapshot_digest(sid)[:12],
+                "draws": count,
+                "games": len(pfsp_places_total.get(sid, ())),
+                "avg_place": round(float(np.mean(pfsp_places_total[sid])), 3)
+                if pfsp_places_total.get(sid)
+                else None,
+            }
+            for sid, count in sorted(pfsp_draw_counts.items())
+        ]
+
         stats = {
             "rollout_s": round(elapsed, 3),
             "n_samples": int(batch.actions.shape[0]) if batch is not None else 0,
@@ -509,6 +602,8 @@ class PPOTrainer:
             "episodes_done": len(l_places),
             "cohorts_collected": cohorts_collected,
             "seat_mix": seat_mix,
+            "pfsp_pool_size": len(self.league.snapshots),
+            "pfsp_opponents_sampled": pfsp_opponents_sampled,
             "train_avg_place": round(l_avg, 3) if l_places else None,
             "train_first_rate": round(float(np.mean([p == 1 for p in l_places])), 4) if l_places else None,
             "train_top4_rate": round(float(np.mean([p <= 4 for p in l_places])), 4) if l_places else None,
@@ -633,9 +728,11 @@ class PPOTrainer:
         max_steps: int | None = None,
     ) -> dict[str, Any]:
         """Run PPO + PFSP training loop with automatic checkpointing and metrics logging."""
-        self.resume_if_available(resume)
+        resumed = self.resume_if_available(resume)
         target_iters = max_iterations or self.cfg.ppo.total_iterations
-        if not self.league.snapshots:
+        if not resumed:
+            self._ensure_seed_pool_loaded()
+        if not any(not s.pinned for s in self.league.snapshots):
             self.league.add_snapshot(self.model, self.iteration)
 
         last_record: dict[str, Any] = {}
@@ -722,8 +819,13 @@ class PPOTrainer:
                     total_steps=self.total_steps,
                     train_cfg=self.cfg,
                     metrics=record,
-                    extra={"league": self.league.state_dict(), "anchor_digest": self._anchor_digest}
-                    if self.cfg.ppo.complete_episode_batches else None,
+                    extra={
+                        "league": self.league.state_dict(),
+                        "anchor_digest": self._anchor_digest,
+                        "seed_pool_digests": self._seed_pool_digests,
+                    }
+                    if self.cfg.ppo.complete_episode_batches
+                    else None,
                 )
             if should_archive:
                 save_checkpoint(

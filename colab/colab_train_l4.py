@@ -95,6 +95,8 @@ def main() -> None:
     ap.add_argument("--kl-anchor-steps", type=int, default=-1)
     ap.add_argument("--opponent-mix", default="", choices=["", "default", "mixed_strong"])
     ap.add_argument("--opponent-calibration", default="")
+    ap.add_argument("--seed-pool", action="append", default=[],
+                    help="Repeatable external checkpoint path to pin into the PFSP opponent pool")
     ap.add_argument("--bc-warmstart-games", type=int, default=0)
     ap.add_argument("--skip-wheel", action="store_true")
     args = ap.parse_args()
@@ -192,6 +194,10 @@ def main() -> None:
         train_cmd.extend(["--opponent-mix", args.opponent_mix])
     if args.opponent_calibration and Path(args.opponent_calibration).is_file():
         train_cmd.extend(["--opponent-calibration", args.opponent_calibration])
+    for sp in args.seed_pool:
+        if not Path(sp).is_file():
+            raise FileNotFoundError(f"--seed-pool checkpoint not found: {sp}")
+        train_cmd.extend(["--seed-pool", sp])
 
     run(train_cmd)
 

@@ -27,6 +27,8 @@ def main() -> None:
                     help="Override opponent seat mix ('mixed_strong' uses anchor + PFSP + calibrated curve bots)")
     ap.add_argument("--opponent-calibration", default="",
                     help="Calibrated opponent tier-curve JSON built from high-MMR train-split video & logs")
+    ap.add_argument("--seed-pool", action="append", default=[],
+                    help="Repeatable external checkpoint path to pin into the PFSP opponent pool")
     ap.add_argument("--opponent-slots", action="store_true", help="Learn the order of observed opponent boards")
     ap.add_argument("--init", default="", help="Load only model weights into a new run")
     ap.add_argument("--n-games", type=int, default=0)
@@ -63,6 +65,8 @@ def main() -> None:
         cfg.ppo.opponent_mix = args.opponent_mix
     if args.opponent_calibration:
         cfg.ppo.opponent_calibration_path = args.opponent_calibration
+    if args.seed_pool:
+        cfg.ppo.seed_pool = list(args.seed_pool)
     cfg.ppo.anchor_opponent = args.anchor_opponent
     if args.seed is not None:
         cfg.ppo.seed = args.seed

@@ -74,6 +74,7 @@ class PPOConfig:
     pfsp_power: float = 2.0
     snapshot_interval: int = 10
     max_pool_size: int = 16
+    seed_pool: list[str] = field(default_factory=list)  # Optional external heterogeneous checkpoints pinned in PFSP pool
     opponent_library_path: str = ""  # Optional Power.log opponent library JSONL
 
     # Checkpointing, auto-resume & evaluation

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,7 +12,32 @@ from typing import Any
 import numpy as np
 import torch
 
+from training.models.checkpoint import load_checkpoint
 from training.models.entity_transformer import EntityTransformer
+
+
+def file_sha256(path: str | Path) -> str:
+    """Compute streaming SHA-256 hex digest for a checkpoint file."""
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def state_dict_sha256(state_dict: dict[str, torch.Tensor]) -> str:
+    """Compute a deterministic SHA-256 fingerprint over CPU model weights."""
+    digest = hashlib.sha256()
+    for key in sorted(state_dict):
+        tensor = state_dict[key].detach().cpu().contiguous()
+        digest.update(key.encode("utf-8"))
+        digest.update(str(tensor.dtype).encode("utf-8"))
+        digest.update(str(tuple(tensor.shape)).encode("utf-8"))
+        # View raw bytes safely for all dtypes/shapes including 0-D scalars and bfloat16
+        if tensor.numel() > 0:
+            raw = tensor.reshape(-1).view(torch.uint8).numpy().tobytes()
+            digest.update(raw)
+    return digest.hexdigest()
 
 
 @dataclass
@@ -20,7 +46,9 @@ class LeagueSnapshot:
     iteration: int
     state_dict: dict[str, torch.Tensor]
     games_played: int = 0
-    learner_wins: float = 0.0  # EMA of learner's winrate vs this snapshot
+    learner_wins: float = 0.0  # Cumulative wins of learner vs this snapshot
+    sha256: str = ""
+    pinned: bool = False  # Pinned external seed opponents are never evicted by rolling self-play
 
     @property
     def learner_winrate(self) -> float:
@@ -30,51 +58,140 @@ class LeagueSnapshot:
 
 
 class PFSPPool:
-    """Maintains historical learner snapshots on CPU and serves prioritized opponents for 8-seat self-play."""
+    """Maintains historical learner snapshots and pinned external seeds on CPU for 8-seat PFSP self-play."""
 
     def __init__(self, max_size: int = 16, pfsp_power: float = 2.0, seed: int = 0):
         self.max_size = max_size
         self.pfsp_power = pfsp_power
         self.rng = np.random.default_rng(seed)
         self.snapshots: list[LeagueSnapshot] = []
-        self._active_id: str | None = None
-        self._opponent_model: EntityTransformer | None = None
+        self._active_ids: list[str | None] = []
+        self._opponent_models: list[EntityTransformer] = []
 
-    def add_snapshot(self, model: EntityTransformer, iteration: int) -> str:
-        snap_id = f"iter_{iteration:05d}"
+    def add_snapshot(
+        self,
+        model: EntityTransformer,
+        iteration: int,
+        *,
+        snap_id: str | None = None,
+        sha256: str = "",
+        pinned: bool = False,
+    ) -> str:
         cpu_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-        self.snapshots.append(LeagueSnapshot(snap_id=snap_id, iteration=iteration, state_dict=cpu_state))
-        if len(self.snapshots) > self.max_size:
-            # Keep the oldest anchor (idx 0) and drop the weakest/oldest mid entry
-            self.snapshots.pop(1)
-        return snap_id
+        digest = sha256 or state_dict_sha256(cpu_state)
+        if pinned:
+            for existing in self.snapshots:
+                if existing.sha256 and existing.sha256 == digest:
+                    return existing.snap_id
+        sid = snap_id or f"iter_{iteration:05d}"
+        existing_ids = {s.snap_id for s in self.snapshots}
+        if sid in existing_ids:
+            sid = f"{sid}_{digest[:8]}"
+        self.snapshots.append(
+            LeagueSnapshot(
+                snap_id=sid,
+                iteration=iteration,
+                state_dict=cpu_state,
+                sha256=digest,
+                pinned=pinned,
+            )
+        )
+        n_pinned = sum(1 for s in self.snapshots if s.pinned)
+        effective_max = max(self.max_size, n_pinned + 2)
+        while len(self.snapshots) > effective_max:
+            unpinned = [i for i, s in enumerate(self.snapshots) if not s.pinned]
+            if len(unpinned) > 1:
+                # Keep the earliest self-play anchor (unpinned[0]) and all pinned external seeds
+                self.snapshots.pop(unpinned[1])
+            elif unpinned:
+                self.snapshots.pop(unpinned[0])
+            else:
+                break
+        return sid
 
-    def sample_opponent(
-        self, template_model: EntityTransformer, device: torch.device
-    ) -> tuple[EntityTransformer, str]:
-        """Select a historical snapshot via PFSP weighting: harder opponents get sampled more often."""
-        if not self.snapshots:
-            return template_model, "self_latest"
+    def add_checkpoint(
+        self,
+        ckpt_path: str | Path,
+        *,
+        snap_id: str | None = None,
+        pinned: bool = True,
+        strict_contract: bool = True,
+    ) -> tuple[str, str]:
+        """Load a Gate-G2-verified checkpoint into the PFSP pool as a pinned heterogeneous opponent."""
+        path = Path(ckpt_path)
+        digest = file_sha256(path)
+        for existing in self.snapshots:
+            if existing.sha256 and existing.sha256 == digest:
+                return existing.snap_id, digest
+        model, payload = load_checkpoint(path, device="cpu", strict_contract=strict_contract)
+        sid = snap_id or f"seed_{path.stem}_{digest[:8]}"
+        added_id = self.add_snapshot(
+            model,
+            int(payload.get("iteration", -1)),
+            snap_id=sid,
+            sha256=digest,
+            pinned=pinned,
+        )
+        return added_id, digest
 
+    def snapshot_digest(self, snap_id: str) -> str:
+        for s in self.snapshots:
+            if s.snap_id == snap_id:
+                return s.sha256
+        return ""
+
+    def _pfsp_probs(self) -> np.ndarray:
         weights = np.array(
             [(1.0 - s.learner_winrate) ** self.pfsp_power + 0.05 for s in self.snapshots],
             dtype=np.float64,
         )
-        probs = weights / weights.sum()
-        idx = int(self.rng.choice(len(self.snapshots), p=probs))
-        snap = self.snapshots[idx]
+        return weights / weights.sum()
 
-        if self._opponent_model is None:
-            self._opponent_model = copy.deepcopy(template_model).to(device)
-            self._opponent_model.eval()
-            for p in self._opponent_model.parameters():
+    def sample_opponents(
+        self, template_model: EntityTransformer, device: torch.device, k: int = 1
+    ) -> list[tuple[EntityTransformer, str]]:
+        """Sample k PFSP opponents (distinct without replacement whenever pool size >= k)."""
+        k = max(1, int(k))
+        if not self.snapshots:
+            return [(template_model, "self_latest")] * k
+
+        n_snaps = len(self.snapshots)
+        probs = self._pfsp_probs()
+        if k == 1:
+            indices = [int(self.rng.choice(n_snaps, p=probs))]
+        elif n_snaps >= k:
+            raw = self.rng.choice(n_snaps, size=k, replace=False, p=probs)
+            indices = [int(x) for x in np.atleast_1d(raw)]
+        else:
+            base = [int(x) for x in np.atleast_1d(self.rng.choice(n_snaps, size=n_snaps, replace=False, p=probs))]
+            extra = [int(x) for x in np.atleast_1d(self.rng.choice(n_snaps, size=k - n_snaps, replace=True, p=probs))]
+            indices = base + extra
+        while len(indices) < k:
+            indices.append(indices[-1])
+
+        while len(self._opponent_models) < k:
+            opp = copy.deepcopy(template_model).to(device)
+            opp.eval()
+            for p in opp.parameters():
                 p.requires_grad_(False)
+            self._opponent_models.append(opp)
+            self._active_ids.append(None)
 
-        if self._active_id != snap.snap_id:
-            self._opponent_model.load_state_dict(snap.state_dict, strict=True)
-            self._opponent_model.eval()
-            self._active_id = snap.snap_id
-        return self._opponent_model, snap.snap_id
+        chosen: list[tuple[EntityTransformer, str]] = []
+        for slot_idx, snap_idx in enumerate(indices[:k]):
+            snap = self.snapshots[snap_idx]
+            if self._active_ids[slot_idx] != snap.snap_id:
+                self._opponent_models[slot_idx].load_state_dict(snap.state_dict, strict=True)
+                self._opponent_models[slot_idx].eval()
+                self._active_ids[slot_idx] = snap.snap_id
+            chosen.append((self._opponent_models[slot_idx], snap.snap_id))
+        return chosen
+
+    def sample_opponent(
+        self, template_model: EntityTransformer, device: torch.device
+    ) -> tuple[EntityTransformer, str]:
+        """Select a single historical snapshot via PFSP weighting: harder opponents get sampled more often."""
+        return self.sample_opponents(template_model, device, k=1)[0]
 
     def record_result(self, snap_id: str, learner_avg_place: float, opponent_avg_place: float) -> None:
         for s in self.snapshots:
@@ -93,13 +210,15 @@ class PFSPPool:
     def load_state_dict(self, state: dict[str, Any]) -> None:
         self.rng.bit_generator.state = state["rng"]
         self.snapshots = [LeagueSnapshot(**row) for row in state["snapshots"]]
-        self._active_id = None
+        self._active_ids = [None] * len(self._opponent_models)
 
     def summary(self) -> list[dict[str, Any]]:
         return [
             {
                 "snap_id": s.snap_id,
                 "iteration": s.iteration,
+                "sha256": s.sha256[:12],
+                "pinned": s.pinned,
                 "games_played": s.games_played,
                 "learner_winrate": round(s.learner_winrate, 3),
             }

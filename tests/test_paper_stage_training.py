@@ -283,3 +283,79 @@ def test_deepseek_video_matcher_and_row_builder():
     assert "lobby_races" in row["missing"]
     assert any("unmatched" in m for m in row["missing"])
 
+
+def test_seed_pool_multi_snapshot_pfsp_observability_and_resume(tmp_path):
+    """Verify --seed-pool pinned heterogeneous opponents, multi-seat distinct PFSP sampling, and exact resume."""
+    cards = tmp_path / "cards.pt"
+    seed_paths: list[str] = []
+    for idx in range(3):
+        c_seed = get_preset("smoke")
+        c_seed.device = "cpu"
+        c_seed.ppo.seed = 100 + idx
+        c_seed.ppo.run_dir = str(tmp_path / f"seed_src_{idx}")
+        t_seed = PPOTrainer(c_seed, card_cache_path=cards)
+        p_out = tmp_path / f"seed_{idx}.pt"
+        save_checkpoint(p_out, t_seed.model, train_cfg=c_seed, iteration=idx + 1, total_steps=(idx + 1) * 100)
+        seed_paths.append(str(p_out))
+
+    def make_trainer(run_name: str, extra_seeds: list[str]) -> PPOTrainer:
+        c = get_preset("smoke")
+        c.device = "cpu"
+        c.ppo.run_dir = str(tmp_path / run_name)
+        c.ppo.n_games = 1
+        c.ppo.threads = 2
+        c.ppo.controlled_seats = 8
+        c.ppo.learner_seats = 2
+        c.ppo.rollout_steps = 2048
+        c.ppo.complete_episode_batches = True
+        c.ppo.target_batch_steps = 300
+        c.ppo.opponent_mix = "mixed_strong"
+        c.ppo.gamma = 1.0
+        c.ppo.gae_lambda = 0.995
+        c.ppo.ppo_epochs = 1
+        c.ppo.kl_anchor_coef = 0.0
+        c.ppo.total_iterations = 2
+        c.ppo.eval_interval = 0
+        c.ppo.save_interval = 1
+        c.ppo.snapshot_interval = 1
+        c.ppo.max_pool_size = 4
+        c.ppo.seed_pool = list(extra_seeds)
+        return PPOTrainer(c, card_cache_path=cards, kl_anchor_ckpt=seed_paths[0])
+
+    # Include duplicate seed_paths[0] to verify SHA-256 deduplication in PFSPPool
+    full = make_trainer("full_hetero", [seed_paths[0], seed_paths[1], seed_paths[2], seed_paths[0]])
+    records: list[dict] = []
+    full.on_metric = records.append
+    summary = full.train(resume=None)
+    assert len(records) == 2
+
+    # Pinned seeds must survive eviction even when max_pool_size=4 and new self-play snapshots arrive
+    pinned_snaps = [s for s in full.league.snapshots if s.pinned]
+    assert len(pinned_snaps) == 3
+
+    # Multi-seat PFSP must sample 2 distinct opponents per cohort when pool has >= 2 snapshots
+    for rec in records:
+        assert rec["pfsp_pool_size"] >= 4
+        sampled = rec["pfsp_opponents_sampled"]
+        assert len(sampled) >= 2
+        assert all(entry["sha256"] and entry["draws"] >= 1 and entry["games"] >= 1 for entry in sampled)
+        opp_parts = rec["opponent_id"].removeprefix("mixed_strong:").split(",")
+        assert len(opp_parts) == 2
+        assert opp_parts[0] != opp_parts[1]
+    assert sum(s.games_played for s in full.league.snapshots) >= 2
+
+    # Exact interrupted resume determinism with seed_pool
+    stage = make_trainer("resumed_hetero", [seed_paths[0], seed_paths[1], seed_paths[2], seed_paths[0]])
+    stage.train(max_iterations=1, resume=None)
+    resumed = make_trainer("resumed_hetero", [seed_paths[0], seed_paths[1], seed_paths[2], seed_paths[0]])
+    res_summary = resumed.train(resume="auto")
+    assert res_summary["total_steps"] == summary["total_steps"]
+    for k, tensor in resumed.model.state_dict().items():
+        torch.testing.assert_close(tensor, full.model.state_dict()[k], rtol=0, atol=0)
+
+    # Guard: resuming with a different seed_pool must fail fast
+    bad = make_trainer("resumed_hetero", [seed_paths[0], seed_paths[1]])
+    with pytest.raises(RuntimeError, match="seed_pool"):
+        bad.resume_if_available("auto")
+
+
