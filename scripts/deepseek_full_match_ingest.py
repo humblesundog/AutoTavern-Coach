@@ -45,6 +45,7 @@ from PIL import Image
 from scripts.deepseek_batch_curves import HOLDOUT_BVIDS, _build_composite_bytes, _yt_dlp_cmd
 from scripts.deepseek_t04_review import _read_setting, read_key
 from scripts.deepseek_video_annotate import CatalogMatcher, call_deepseek_vision, vision_to_annotation_row
+from training.rl.pressure import assign_deterministic_split
 from training.scripts.video_decisions import _ffmpeg, compile_video
 
 
@@ -380,7 +381,7 @@ def build_layer1_trajectories(raw_path: Path) -> tuple[list[dict[str, Any]], lis
                         "player": r.get("author"),
                         "pubdate": r.get("pubdate_str"),
                         "roster_tier": r.get("roster_tier", "high_mmr"),
-                        "split": "train",
+                        "split": assign_deterministic_split(bvid),
                         "kind": "hero_select" if phase == "hero_select" else ("timewarp" if phase == "timewarp" else "key_choice"),
                         "phase": phase,
                         "turn": v.get("turn"),
@@ -407,7 +408,7 @@ def build_layer1_trajectories(raw_path: Path) -> tuple[list[dict[str, Any]], lis
             max_tier = tier
 
             row: dict[str, Any] = {
-                "split": "train",
+                "split": assign_deterministic_split(bvid),
                 "recording_id": bvid,
                 "source": r.get("url"),
                 "player": r.get("author"),

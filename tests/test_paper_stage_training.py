@@ -379,21 +379,31 @@ def test_seed_pool_multi_snapshot_pfsp_observability_and_resume(tmp_path):
 
 
 def test_champion_weighted_health_conditioned_calibration_and_modal_normalizer(tmp_path):
-    """Verify champion weighting, HOLDOUT_RECORDING_IDS rejection, health-conditioned curves, and modal extraction."""
+    """Verify champion weighting, leakage guards, unbiased health-conditioned curves, and modal extraction."""
     from scripts.deepseek_video_annotate import CatalogMatcher
     from scripts.extract_modal_choices_37_2 import build_modal_atlas, normalize_modal_record
-    from training.rl.pressure import assign_deterministic_split
+    from training.rl.pressure import _target_upgrade_turn, assign_deterministic_split
+
+    # Find one deterministic-holdout BVID dynamically to prove BV* hash holdout is never calibrated
+    det_holdout_bvid = next(
+        f"BV1detHoldout{i:03d}"
+        for i in range(200)
+        if assign_deterministic_split(f"BV1detHoldout{i:03d}") == "holdout"
+    )
 
     vid = tmp_path / "champ_health.jsonl"
     rows = [
-        # Permanent holdout BVID must be skipped even if mistakenly tagged split='train'
-        {"split": "train", "recording_id": "BV1BekYz7EXC", "turn": 19, "tier_before": 4, "health": 30},
-        # 3 high_mmr matches upgrading to tier 4 at turn 8 (low HP)
+        # Permanent holdout BVID (including -m1 match_id suffix) & deterministic-holdout BVID must be skipped
+        {"split": "train", "match_id": "BV1BekYz7EXC-m1", "turn": 19, "tier_before": 4, "health": 30},
+        {"split": "train", "bvid": det_holdout_bvid, "turn": 19, "tier_before": 4, "health": 30},
+        # 3 high_mmr matches that genuinely FIRST reached tier 4 while low HP (turn 8)
         {"split": "train", "recording_id": "r1", "roster_tier": "high_mmr", "turn": 8, "tier_before": 4, "health": 10, "armor": 2, "board_total_stats": 80},
         {"split": "train", "recording_id": "r2", "roster_tier": "high_mmr", "turn": 8, "tier_before": 4, "health": 12, "armor": 0, "board_total_stats": 90},
         {"split": "train", "recording_id": "r3", "roster_tier": "high_mmr", "turn": 8, "tier_before": 4, "health": 14, "armor": 0, "board_total_stats": 100},
-        # 3 champion matches upgrading to tier 4 at turn 6 (healthy)
+        # 3 champion matches upgrading to tier 4 at turn 6 while healthy; c1 later drops to low HP on turn 9
+        # while still tier 4 -> MUST NOT contaminate low_hp bucket!
         {"split": "train", "recording_id": "c1", "roster_tier": "champion", "turn": 6, "tier_before": 4, "health": 26, "armor": 5, "board_total_stats": 50},
+        {"split": "train", "recording_id": "c1", "roster_tier": "champion", "turn": 9, "tier_before": 4, "health": 8, "armor": 0, "board_total_stats": 120},
         {"split": "train", "recording_id": "c2", "roster_tier": "champion", "turn": 6, "tier_before": 4, "health": 28, "armor": 4, "board_total_stats": 60},
         {"split": "train", "recording_id": "c3", "roster_tier": "champion", "turn": 6, "tier_before": 4, "health": 30, "armor": 0, "board_total_stats": 70},
     ]
@@ -401,58 +411,107 @@ def test_champion_weighted_health_conditioned_calibration_and_modal_normalizer(t
 
     out_path = tmp_path / "cal_h.json"
     summary = build_calibration_from_sources([vid], [], out_path, min_matches_per_tier=3, champion_weight=2.0)
-    assert summary["provenance"]["video_non_train_rows_skipped"] == 1
-    assert summary["provenance"]["champion_rows_used"] == 3
+    assert summary["provenance"]["video_non_train_rows_skipped"] == 2
+    assert summary["provenance"]["champion_rows_used"] == 4
     assert summary["tiers"]["economy"]["4"] == 6  # champion 2x weight shifts weighted median to turn 6
     assert summary["tiers_by_health"]["healthy"]["4"] == 6
     assert summary["tiers_by_health"]["low_hp"]["4"] == 8
+    # Same-match survivorship guard: c1@T9 low_hp must NOT inflate low_hp match count above 3
+    assert summary["health_match_counts"]["healthy"]["4"] == 3
+    assert summary["health_match_counts"]["low_hp"]["4"] == 3
     assert summary["turn_board_stats_quantiles"]["6"]["p50"] == pytest.approx(60.0)
     assert summary["turn_board_stats_quantiles"]["8"]["p90"] >= 90.0
+
+    with pytest.raises(ValueError, match="champion_weight"):
+        build_calibration_from_sources([vid], [], champion_weight=0.5)
 
     loaded = load_opponent_calibration(out_path)
     assert loaded["healthy"][4] == 6
     assert loaded["low_hp"][4] == 8
+    assert _target_upgrade_turn("economy", 4, health=12, tiers=loaded) == 8
+    assert _target_upgrade_turn("economy", 4, health=25, tiers=loaded) == 6
 
-    # Deterministic bvid holdout split guard
-    assert assign_deterministic_split("BV1BekYz7EXC") == "holdout"
+    # Deterministic bvid holdout split guard (including -m1 suffix)
+    assert assign_deterministic_split("BV1BekYz7EXC-m1") == "holdout"
     assert assign_deterministic_split("BV1kZCczeEjG") == "holdout"
     assert assign_deterministic_split("BV1test123456") == assign_deterministic_split("BV1test123456")
 
-    # Modal choice normalizer: accept true hero_select modal, reject opponent hover false positive
+    # Modal choice normalizer: accept true hero_select, reject bool chosen_slot, align slot on deduped raw_opts,
+    # recover misclassified minion discover, and keep rejected frames rejected
     matcher = CatalogMatcher()
     good_hero = normalize_modal_record(
         {"bvid": "BV1sampleAAA", "roster_tier": "champion", "before_ms": 12000, "after_ms": 18000},
         {
             "is_true_modal": True,
             "modal_kind": "hero_select",
-            "options_zh": ["伊特努丝", "钩牙船长"],
-            "chosen_zh": "伊特努丝",
-            "chosen_slot": 0,
+            "options_zh": ["伊特努丝", "伊特努丝", "钩牙船长"],
+            "chosen_zh": None,
+            "chosen_slot": 2,  # raw_opts[2] == 钩牙船长 (must NOT fail or misalign after dedup)
             "reject_reason": None,
         },
         matcher,
     )
     assert good_hero["status"] == "verified_choice"
-    assert good_hero["chosen_card_id"] == "BG37_HERO_301"
-    assert len(good_hero["options"]) == 2
+    assert good_hero["chosen_zh"] == "钩牙船长"
+    assert good_hero["chosen_card_id"] != "BG37_HERO_301"
+
+    bool_slot_hero = normalize_modal_record(
+        {"bvid": "BV1sampleAAB", "roster_tier": "champion", "before_ms": 12000, "after_ms": 18000},
+        {
+            "is_true_modal": True,
+            "modal_kind": "hero_select",
+            "options_zh": ["伊特努丝", "钩牙船长"],
+            "chosen_zh": None,
+            "chosen_slot": False,  # bool must NOT be treated as int 0
+            "reject_reason": None,
+        },
+        matcher,
+    )
+    assert bool_slot_hero["status"] == "verified_options_only"
+    assert bool_slot_hero["chosen_card_id"] is None
+
+    recovered_disc = normalize_modal_record(
+        {"bvid": "BV1sampleAAC", "roster_tier": "champion", "before_ms": 90000, "after_ms": 95000},
+        {
+            "is_true_modal": True,
+            "modal_kind": "hero_select",
+            "options_zh": ["自动装配机", "古墓捣蛋鬼"],
+            "chosen_zh": "自动装配机",
+            "chosen_slot": 0,
+            "reject_reason": None,
+        },
+        matcher,
+    )
+    assert recovered_disc["modal_kind"] == "discover"
+    assert recovered_disc["status"] == "verified_choice"
 
     false_pos = normalize_modal_record(
         {"bvid": "BV1sampleAAA", "roster_tier": "champion", "before_ms": 52000, "after_ms": 56000},
         {
             "is_true_modal": False,
-            "modal_kind": "none",
-            "options_zh": [],
+            "modal_kind": "hero_select",
+            "options_zh": ["自动装配机", "古墓捣蛋鬼"],
             "chosen_zh": None,
             "reject_reason": "opponent_hover",
         },
         matcher,
     )
     assert false_pos["status"] == "rejected"
+    assert false_pos["modal_kind"] == "hero_select"  # must NOT recover rejected frame into discover
 
-    atlas = build_modal_atlas([good_hero, false_pos], model_path=None)
-    assert atlas["status_counts"]["verified_choice"] == 1
+    atlas = build_modal_atlas([good_hero, bool_slot_hero, recovered_disc, false_pos], model_path=None)
+    assert atlas["status_counts"]["verified_choice"] == 2
+    assert atlas["status_counts"]["verified_options_only"] == 1
     assert atlas["status_counts"]["rejected"] == 1
-    assert atlas["pick_rates"]["hero_select"][0]["picked"] in (0, 1)
+    # pick_rate denominator must use offered_with_choice (excluding bool_slot_hero verified_options_only!)
+    hero_rows = {r["name_zh"]: r for r in atlas["pick_rates"]["hero_select"]}
+    assert hero_rows["钩牙船长"]["offered_total"] == 2
+    assert hero_rows["钩牙船长"]["offered_with_choice"] == 1
+    assert hero_rows["钩牙船长"]["picked"] == 1
+    assert hero_rows["钩牙船长"]["pick_rate"] == pytest.approx(1.0)
+    assert hero_rows["伊特努丝"]["offered_with_choice"] == 1
+    assert hero_rows["伊特努丝"]["pick_rate"] == pytest.approx(0.0)
+
 
 
 

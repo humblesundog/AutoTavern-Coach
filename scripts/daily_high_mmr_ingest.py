@@ -193,10 +193,9 @@ def main() -> None:
         "--workers", str(args.workers),
         "--min-date", args.min_date,
     ]
-    if args.run_layer2:
-        ingest_cmd.append("--run-layer2")
     subprocess.run(ingest_cmd, check=True)
 
+    # Layer 2: run zoomed modal-choice extractor directly on modal_pairs_index.jsonl (avoids double Vision API spend)
     if args.run_layer2 and Path("runs/dataset_37_2/decisions_verified/modal_pairs_index.jsonl").is_file():
         modal_cmd = [
             py, "-u", "-X", "utf8", "-m", "scripts.extract_modal_choices_37_2",

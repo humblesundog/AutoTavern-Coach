@@ -168,6 +168,10 @@ def _call_deepseek_modal(
     raise last_err or RuntimeError("DeepSeek modal call failed")
 
 
+def _is_strict_int(val: Any) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool)
+
+
 def normalize_modal_record(
     meta: dict[str, Any],
     vision: dict[str, Any],
@@ -202,7 +206,7 @@ def normalize_modal_record(
 
     resolved_opts, unmatched_opts = _resolve_list(raw_opts, kinds)
     # Auto-recover minion/spell discover popups that Vision occasionally tags as hero_select
-    if modal_kind == "hero_select" and len(resolved_opts) < 2 and len(raw_opts) >= 2:
+    if is_modal and modal_kind == "hero_select" and len(resolved_opts) < 2 and len(raw_opts) >= 2:
         disc_kinds = ("minion", "tavern_spell", "spell", "hero_power")
         d_res, d_unm = _resolve_list(raw_opts, disc_kinds)
         if len(d_res) >= 2 and len(d_unm) <= len(unmatched_opts):
@@ -210,16 +214,21 @@ def normalize_modal_record(
             kinds = disc_kinds
             resolved_opts, unmatched_opts = d_res, d_unm
 
-    chosen_zh = vision.get("chosen_zh")
+    chosen_zh_raw = vision.get("chosen_zh")
+    chosen_zh_clean = chosen_zh_raw.strip() if isinstance(chosen_zh_raw, str) and chosen_zh_raw.strip() else None
     chosen_cid: str | None = None
-    if isinstance(chosen_zh, str) and chosen_zh.strip():
-        chosen_cid = matcher.resolve(chosen_zh.strip(), kinds)
+    if chosen_zh_clean:
+        chosen_cid = matcher.resolve(chosen_zh_clean, kinds)
     chosen_slot = vision.get("chosen_slot")
-    if chosen_cid is None and isinstance(chosen_slot, int) and 0 <= chosen_slot < len(resolved_opts):
-        chosen_cid = resolved_opts[chosen_slot]["card_id"]
-    if chosen_cid is not None and not any(o["card_id"] == chosen_cid for o in resolved_opts):
-        # Keep chosen_cid only if it matches one of the offered options
-        chosen_cid = None
+    if chosen_cid is None and _is_strict_int(chosen_slot) and 0 <= chosen_slot < len(raw_opts):
+        # Index into raw_opts (Vision's original slot order) before resolving to card_id
+        chosen_cid = matcher.resolve(raw_opts[chosen_slot], kinds)
+    if chosen_cid is not None:
+        matched_opt = next((o for o in resolved_opts if o["card_id"] == chosen_cid), None)
+        if matched_opt is None:
+            chosen_cid = None
+        elif not chosen_zh_clean:
+            chosen_zh_clean = matched_opt["name_zh"]
 
     valid_options = is_modal and len(resolved_opts) >= 2 and not unmatched_opts
     has_choice = valid_options and chosen_cid is not None
@@ -239,13 +248,13 @@ def normalize_modal_record(
         "after_frame": meta.get("after_frame"),
         "is_true_modal": is_modal,
         "modal_kind": modal_kind,
-        "turn": vision.get("turn") if isinstance(vision.get("turn"), int) else meta.get("turn"),
-        "tier": vision.get("tier") if isinstance(vision.get("tier"), int) else None,
-        "chronum": vision.get("chronum") if isinstance(vision.get("chronum"), int) else None,
+        "turn": vision.get("turn") if _is_strict_int(vision.get("turn")) else (meta.get("turn") if _is_strict_int(meta.get("turn")) else None),
+        "tier": vision.get("tier") if _is_strict_int(vision.get("tier")) else None,
+        "chronum": vision.get("chronum") if _is_strict_int(vision.get("chronum")) else None,
         "options": resolved_opts,
         "unmatched_options": unmatched_opts,
         "chosen_card_id": chosen_cid,
-        "chosen_zh": chosen_zh if isinstance(chosen_zh, str) else None,
+        "chosen_zh": chosen_zh_clean,
         "reject_reason": vision.get("reject_reason"),
         "status": status,
     }
@@ -261,32 +270,38 @@ def build_modal_atlas(
     kind_status = Counter(f"{r['modal_kind']}:{r['status']}" for r in records)
     split_counts = Counter(f"{r['split']}:{r['status']}" for r in records)
 
-    offered: dict[str, Counter[str]] = {"hero_select": Counter(), "timewarp": Counter(), "discover": Counter()}
+    offered_total: dict[str, Counter[str]] = {"hero_select": Counter(), "timewarp": Counter(), "discover": Counter()}
+    offered_with_choice: dict[str, Counter[str]] = {"hero_select": Counter(), "timewarp": Counter(), "discover": Counter()}
     picked: dict[str, Counter[str]] = {"hero_select": Counter(), "timewarp": Counter(), "discover": Counter()}
     names: dict[str, str] = {}
 
     for r in records:
         k = r["modal_kind"]
-        if k not in offered or r["status"] not in ("verified_choice", "verified_options_only"):
+        if k not in offered_total or r["status"] not in ("verified_choice", "verified_options_only"):
             continue
+        has_choice = r["status"] == "verified_choice" and bool(r.get("chosen_card_id"))
         for opt in r["options"]:
             cid = opt["card_id"]
-            offered[k][cid] += 1
+            offered_total[k][cid] += 1
+            if has_choice:
+                offered_with_choice[k][cid] += 1
             names.setdefault(cid, opt["name_zh"])
-        if r["status"] == "verified_choice" and r.get("chosen_card_id"):
+        if has_choice:
             picked[k][r["chosen_card_id"]] += 1
 
     pick_rates: dict[str, list[dict[str, Any]]] = {}
     for k in ("hero_select", "timewarp", "discover"):
         rows_k = []
-        for cid, n_off in offered[k].most_common(30):
+        for cid, n_off_total in offered_total[k].most_common(30):
+            n_off_choice = offered_with_choice[k].get(cid, 0)
             n_pick = picked[k].get(cid, 0)
             rows_k.append({
                 "card_id": cid,
                 "name_zh": names.get(cid, cid),
-                "offered": n_off,
+                "offered_total": n_off_total,
+                "offered_with_choice": n_off_choice,
                 "picked": n_pick,
-                "pick_rate": round(n_pick / max(1, n_off), 3),
+                "pick_rate": round(n_pick / n_off_choice, 3) if n_off_choice > 0 else None,
             })
         pick_rates[k] = rows_k
 
@@ -396,15 +411,23 @@ def main() -> None:
         for line in args.out.read_text(encoding="utf-8-sig").splitlines():
             if not line.strip():
                 continue
-            r = json.loads(line)
+            try:
+                r = json.loads(line)
+            except json.JSONDecodeError:
+                continue
             existing[(str(r.get("bvid", "")), int(r.get("before_ms") or 0))] = r
 
-    todo = [
-        it for it in raw_items
-        if (str(it.get("bvid", "")), int(it.get("before_ms") or 0)) not in existing
-    ]
+    seen_todo: set[tuple[str, int]] = set(existing)
+    todo: list[dict[str, Any]] = []
+    for it in raw_items:
+        k_item = (str(it.get("bvid", "")), int(it.get("before_ms") or 0))
+        if k_item not in seen_todo:
+            seen_todo.add(k_item)
+            todo.append(it)
     if args.limit > 0:
         todo = todo[: args.limit]
+    if todo and not key:
+        raise SystemExit("DEEPSEEK_API_KEY not found in .env or environment")
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     lock = threading.Lock()
