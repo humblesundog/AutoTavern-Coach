@@ -11,7 +11,7 @@ Use the local 8 GiB RTX 4060. Train on the simulator. Real-client coaching reads
 | T04-A 冻结基线与机制 | 记录旧检查点和引擎哈希，固定训练、开发评测和最终验收的种子。用同一套入口核查英雄选择、技能限制、时空币、五本前发育和对手观测时间。允许与 T04-B 的管线冒烟测试并行。 | 关键回归通过，能分别定位机制、输入和策略错误。正式长跑使用通过核验的引擎与检查点。 |
 | T04-B 自动生成与训练 | 两组用同一起点、同一完整对局配方和相同预算。对照组用现有联赛采样（PFSP），实验组用现有前期压力和经济型对手。先各跑短程冒烟，再用同种子各跑 50 万次学习决策。每组保留末端检查点与实际步数。 | 两组都收集到有效的终局结果，记录实际对手席位、步数、训练中断与恢复。开发考场若方向反复或机制退步，先查对手质量、奖励和策略输入。 |
 | T04-C 独立评测与追加预算 | 先用 32 对换座种子做开发初筛。领先配方用另一个训练种子复跑，并在 128 对新种子上独立确认。只有出现稳定方向才把该配方按 100 万、200 万档继续训练。必要时另开等预算对照测试目标或模型输入。 | 最终考场平均名次较冻结模型改善，配对置信区间下界为正，且前四率、关键机制和五本前行动无实质退步。单次训练种子和单一对手考场的结果用于筛选。 |
-| T04-D 高分段真人验收 | 玩家手动操作，教练用只读 Power.log 做影子评估（Shadow Evaluation）。同状态记录旧模型和候选的合法率、覆盖率和玩家复核。首批约 30 局作为起点，受控采用建议后再统计名次。 | 把模拟排名、真人建议质量及真人名次分别报告。经对照验证才认定可以用于高分段。 |
+| T04-D 高分段真人验收 | 教练用 `Power.log` 做影子评估（Shadow Evaluation）。同状态记录旧模型和候选的合法率、覆盖率和玩家复核。首批约 30 局作为起点，受控采用建议后再统计名次。 | 把模拟排名、真人建议质量及真人名次分别报告。经对照验证才认定可以用于高分段。 |
 
 高分录像采取定向抽样。首轮跨至少两名主播，挑约 12–20 个关键窗口用于训练前后的诊断和验收，优先选英雄、五本前、时空商店与决战站位。已有提取工具负责筛时间点、取帧、检查缺项与模型对照。其他代理可给待人工复核的候选字段。资料缺失时标未知，玩家选择本身保留为观察。录像收集量不阻塞模拟训练冒烟和等预算实验。当前方案移除原来的 800 条录像模仿前置条件。必要的策略督导样本用模拟搜索批量生成，并单独留出评测。
 
@@ -75,7 +75,7 @@ uv pip install --python .venv/Scripts/python.exe imageio-ffmpeg
 3. Build independent 37.2 strategy and replay fixtures under the same patch, record allowed alternatives, and hold out a pressure profile and seed schedule. Label search demonstrations from independently reseeded, whole-turn or match rollouts. Compare search warm-start at the same learner budget.
 4. Evaluate same-recipe checkpoints at 0.5M, 1M and 2M decisions. Use paired seeds and swapped seats. Report mean placement, first, top four, and late-game strategy results. Keep the old checkpoint as a reference. Export a candidate for Shadow-mode use only after it passes replay and held-out tests, then measure decisions and placement in human-operated high-rated matches.
 
-Use a new run directory for each seed and arm. Resume an existing recovery run with the same recipe. The complete-episode training flag caps simulated episodes by the existing engine protections and reports invalid placements separately. The old checkpoints and the real client are read-only inputs to this workflow.
+Use a new run directory for each seed and arm. Resume an existing recovery run with the same recipe. The complete-episode training flag caps simulated episodes by the existing engine protections and reports invalid placements separately.
 
 ## Seed 101 results and next comparison
 

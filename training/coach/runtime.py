@@ -3,7 +3,7 @@
 Handles:
 1. Portable directory resolution (source tree or PyInstaller frozen bundle).
 2. Automatic CPU ONNX model loading (coach_18m.onnx -> checkpoints/best.onnx) with Gate G2 checks.
-3. Automatic read-only Hearthstone Power.log detection and streaming analysis.
+3. Automatic Hearthstone Power.log detection and streaming analysis.
 4. Guaranteed 100% official Blizzard Chinese naming (name_zh) with zero raw CardID leaks.
 """
 
@@ -242,7 +242,7 @@ LatestPositioningWorker = LatestJobWorker
 
 
 class CoachRuntime:
-    """Self-contained live coaching engine for native Windows desktop app (read-only Power.log)."""
+    """Self-contained live coaching engine for native Windows desktop app (Power.log)."""
 
     def __init__(
         self,

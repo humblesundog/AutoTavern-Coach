@@ -1,8 +1,7 @@
 """PySide6 click-through transparent screen overlay for AutoTavern Coach.
 
-Read-only HUD & highlight arrows rendered over the Hearthstone client window using
+HUD & highlight arrows rendered over the Hearthstone client window using
 Qt translucent painting + Win32 WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST.
-Never injects into Hearthstone or sends any mouse/keyboard input.
 """
 
 from __future__ import annotations
@@ -512,7 +511,7 @@ class QtCoachOverlay(QWidget):
         else:
             model = (self._payload or {}).get("advisor_model")
             mname = model.get("name") if isinstance(model, dict) else "引擎模拟"
-            sub = f"只读监听中 · 模型: {mname}"
+            sub = f"监听中 · 模型: {mname}"
         painter.drawText(QRectF(x0 + 14, y0 + 34, hud_w - 28, 20), Qt.AlignmentFlag.AlignVCenter, sub)
 
         cursor_y = y0 + 60
@@ -576,7 +575,7 @@ class QtCoachOverlay(QWidget):
         # Footer hotkey bar
         painter.setFont(QFont("Microsoft YaHei UI", 8))
         painter.setPen(QColor("#64748B"))
-        footer = f"[F8] 显隐   [F9] {'保存校准' if self._calibration_mode else '校准框'}   (只读穿透)"
+        footer = f"[F8] 显隐   [F9] {'保存校准' if self._calibration_mode else '校准框'}   (鼠标穿透)"
         painter.drawText(QRectF(x0 + 14, y0 + hud_h - 22, hud_w - 28, 18), Qt.AlignmentFlag.AlignVCenter, footer)
 
     def _paint_primary_target(self, painter: QPainter, win: WindowRect) -> None:

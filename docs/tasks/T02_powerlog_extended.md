@@ -8,4 +8,4 @@ Enhance `training/data/powerlog_parser.py` to also capture:
 4. Add fixture lines to `training/data/sample_power.log` and unit tests verifying backward compatibility.
 
 ## Constraints
-- Read-only log parsing only. Follow `AGENTS.md`.
+- Follow `AGENTS.md`.

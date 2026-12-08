@@ -9,9 +9,7 @@ This repository extends `MCG-NJU/AutoTavern` (`TavernGym` + `TavernBench`) into 
 2. **Gate G2 Contract Enforcement**: Never hard-code observation offsets or action indices.
    Always derive them dynamically via `taverngym.layout()` and `training/data/obs_parser.py`.
    Every checkpoint must record `taverngym.build_info()["source_hash"]`.
-3. **Compliance Boundary**: Live coaching uses **read-only local `Power.log`** only.
-   Never add DLL injection, memory writing, or automated mouse/keyboard input to Hearthstone.
-4. **Gate G1 Verification**: Before committing any branch, run the required test/build command:
+3. **Gate G1 Verification**: Before committing any branch, run the required test/build command:
    - Python / RL / Backend changes: `python3 -X utf8 -m pytest tests/test_training_pipeline.py`
    - Frontend UI changes: `cd frontend && npm run build`
 

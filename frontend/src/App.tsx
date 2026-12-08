@@ -1160,10 +1160,10 @@ export default function App() {
               <div className="space-y-4 rounded-xl border border-neutral-200 bg-white p-5">
                 <h2 className="flex items-center gap-2 text-sm font-semibold text-neutral-900">
                   <Activity className="h-4 w-4 text-neutral-500" />
-                  本地 Power.log 监听（只读）
+                  本地 Power.log 监听
                 </h2>
                 <p className="text-xs leading-relaxed text-neutral-600">
-                  开启炉石官方 log.config 后，软件只读本地文本日志，自动同步对局并按补丁版本沉淀对手阵容库。
+                  开启炉石官方 log.config 后，软件监听本地文本日志，自动同步对局并按补丁版本沉淀对手阵容库。
                 </p>
                 <div className="space-y-3">
                   <div>

@@ -312,7 +312,7 @@ def run_continual_finetune(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Real-match read-only Power.log ingestion & continual fine-tuning")
+    ap = argparse.ArgumentParser(description="Real-match Power.log ingestion & continual fine-tuning")
     ap.add_argument("--logs", nargs="+", required=True, help="Explicit Power.log files verified for this build")
     ap.add_argument("--db", default="data/autotavern.db")
     ap.add_argument("--export-jsonl", default="data/opponent_library_real.jsonl")

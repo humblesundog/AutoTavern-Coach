@@ -1,11 +1,10 @@
 """AutoTavern Coach — Native Windows Desktop Application (PySide6).
 
-Zero-config read-only Hearthstone Battlegrounds live coach:
+Zero-config Hearthstone Battlegrounds live coach:
 - Automatically loads best CPU ONNX model (coach_18m.onnx -> checkpoints/best.onnx).
-- Automatically starts read-only Power.log listener (no path configuration required).
+- Automatically starts Power.log listener (no path configuration required).
 - Provides 4 minimalist core controls: Listen, Screen Overlay (F8), Calibrate (F9), Switch Model.
 - 100% official Blizzard Chinese card names (name_zh), never exposes BGxx/TB_ internal IDs.
-- Never automates mouse/keyboard input or injects into Hearthstone.
 """
 
 from __future__ import annotations
@@ -238,7 +237,7 @@ class CoachMainWindow(QMainWindow):
         title_col.setSpacing(1)
         t_lbl = QLabel("AutoTavern Coach")
         t_lbl.setObjectName("appTitle")
-        sub_lbl = QLabel("炉石酒馆战棋实时助手 · 只读日志穿透标注")
+        sub_lbl = QLabel("炉石酒馆战棋实时助手 · 日志监听穿透标注")
         sub_lbl.setObjectName("appSubtitle")
         title_col.addWidget(t_lbl)
         title_col.addWidget(sub_lbl)
@@ -377,7 +376,7 @@ class CoachMainWindow(QMainWindow):
         root.addWidget(rec_card, 1)
 
         # Footer hint
-        self.lbl_footer = QLabel("仅读取本地 Power.log，不注入、不控制鼠键 · 关闭窗口可最小化至托盘")
+        self.lbl_footer = QLabel("监听本地 Power.log · 关闭窗口可最小化至托盘")
         self.lbl_footer.setObjectName("footerLabel")
         self.lbl_footer.setAlignment(Qt.AlignmentFlag.AlignCenter)
         root.addWidget(self.lbl_footer)
@@ -758,7 +757,7 @@ class CoachMainWindow(QMainWindow):
             self.lbl_footer.setText("当前数据目录只读，历史记录以内存模式运行 · 关闭窗口可最小化至托盘")
             self.lbl_footer.setToolTip(str(storage_warn))
         else:
-            self.lbl_footer.setText("仅读取本地 Power.log，不注入、不控制鼠键 · 关闭窗口可最小化至托盘")
+            self.lbl_footer.setText("监听本地 Power.log · 关闭窗口可最小化至托盘")
             self.lbl_footer.setToolTip("")
 
         live = state.get("live")

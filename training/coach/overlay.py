@@ -1,9 +1,8 @@
-"""Read-only click-through Windows desktop Overlay for AutoTavern Coach.
+"""Click-through Windows desktop Overlay for AutoTavern Coach.
 
 Displays live recommendations, official Chinese card names, and visual slot
 arrows directly over the Hearthstone client window using Tkinter + Win32
-WS_EX_TRANSPARENT / WS_EX_LAYERED flags. Never injects into Hearthstone or
-sends simulated mouse/keyboard inputs.
+WS_EX_TRANSPARENT / WS_EX_LAYERED flags.
 """
 
 from __future__ import annotations
@@ -202,7 +201,7 @@ def compute_target_boxes(
 
 
 def find_hearthstone_window() -> WindowRect | None:
-    """Locate visible Hearthstone client window geometry via read-only Win32 API."""
+    """Locate visible Hearthstone client window geometry via Win32 API."""
     if sys.platform != "win32":
         return None
     user32 = ctypes.windll.user32
@@ -554,7 +553,7 @@ class CoachOverlayApp:
             hud_x0 + 12,
             hud_y0 + hud_h - 12,
             anchor="w",
-            text=f"[F8] 显隐  [F9] {'退出并保存校准' if self.calibration_mode else '校准框'}  (只读无注入)",
+            text=f"[F8] 显隐  [F9] {'退出并保存校准' if self.calibration_mode else '校准框'}  (鼠标穿透)",
             fill="#6B7280",
             font=("Microsoft YaHei UI", 8),
         )

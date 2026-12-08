@@ -19,8 +19,7 @@
      - `frontend/src/components/CardTile.tsx`、`frontend/src/App.tsx`、`frontend/src/api.ts`（仅当必要）
      - `scripts/prefetch_card_assets.py`（仅当发现兼容缺口）与 `data/art_cache/art/`（补图）
      - 新增测试文件：`tests/test_weight_transfer_37_2.py`、`tests/test_powerlog_37_2.py`
-3. **合规红线（AGENTS.md §1.3）**：`powerlog_parser.py` 仅允许对本地 `Power.log` 做只读解析，严禁任何内存读写、DLL 注入或键鼠自动化。
-4. **Windows / Python 环境命令约定**：
+3. **Windows / Python 环境命令约定**：
    - 本机 Python 虚拟环境路径为 `.\.venv\Scripts\python.exe`（已装好 `torch 2.6.0+cu124`、`pytest`、`httpx`、`onnx`、`onnxruntime`）。
    - 运行 Python 时始终带 `-X utf8`（例如 `.\.venv\Scripts\python.exe -X utf8 -m pytest ...`）。
 
@@ -165,7 +164,7 @@ Codex 完成 Stage 1 后，请在最终汇报中逐项提供以下实测证据�
    - 代码复核 `transfer_weights.py`：确认采用**精确列分割重映射**（col 20 / col 29 / col 49，而非 `[:, :old_cols]` 前缀拷贝），且 `EntityTransformer` 端到端 logits/value 等价断言 `atol=1e-6` 通过。
 3. **任务 C2 验收**：
    - 运行 `.\.venv\Scripts\python.exe -X utf8 -m pytest tests/test_powerlog_37_2.py tests/test_training_pipeline.py -v` 全绿；
-   - 代码复核 `powerlog_parser.py`：确认 `RESILIENT`/`KEYWORD_RESILIENT`/`BACON_MISSION`/`CARDRACE=126`/`Chronum` 解析正确，且仍为纯只读日志解析。
+   - 代码复核 `powerlog_parser.py`：确认 `RESILIENT`/`KEYWORD_RESILIENT`/`BACON_MISSION`/`CARDRACE=126`/`Chronum` 解析正确。
 4. **任务 C3 验收**：
    - 运行 `cd frontend && npm run build` 退出码 `0` 且无 TS/Vite 报错；
    - 核查 `CardTile.tsx` 含 `RESILIENT: '坚韧'` 与 `MISSION: '使命'`；
