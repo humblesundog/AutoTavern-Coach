@@ -124,3 +124,22 @@
 - `opponent_calibration_37_2.json`（已同步无泄漏最新版）：`1AeyzvnDhl4vWQQICki0o2jJ1wxq9S58X`
 - Drive `runs/` 根目录：`1DmSySqoNOM_mh26kqTlx_SRKsfj3fZr6`
 - Stage 3 Arm A：`1YpMDrztITV-hINHW2ZST3l_tNl3kBVet` · Stage 3 Arm B：`1gXqK7r2k6ZpJ2FcKBIwN81KtRORuDrIK`
+
+---
+
+## 6. 回传 Antigravity 交接规范（Return-Handoff Protocol — 必做）
+
+后续任务还会交回给 **Antigravity** 继续推进。你在本阶段收尾或准备交回前，请务必做好以下回传交接工作：
+
+1. **Git 同步与卫生**：
+   - 将所有代码、测试与文档改动提交并推送至 `origin/feat/t04-train-recovery`；
+   - 保持 `crates/taverngym/` 零改动（`source_hash = f9e91c13bd4f6d35`），确保工作区干净（不提交 `.env`、`runs/`、`*.pt`、`*.onnx`、`dist/`、`frontend/package-lock.json`）。
+2. **双文档落盘（便于 Antigravity 零损耗接回）**：
+   - 按既有格式在 `docs/tasks/T04_handoff.md` 末尾顺延新增 `T04-M10`（及后续里程碑）记录；
+   - 新建或更新 `docs/tasks/ANTIGRAVITY_RETURN_HANDOFF.md`，按以下清单逐项填实（仅写实测数据，不估测）：
+     - **HEAD 提交与变更摘要**：`git log` 哈希列表与核心改动文件；
+     - **现役生产冠军状态**：明确是否替换了 `runs/s15_37_2_18m/coach_18m.onnx`（附 PyTorch `.pt` 与 ONNX 的完整 SHA-256 及备份路径）；若发生晋级，说明是否已重打并核验 `dist/AutoTavernCoach/AutoTavernCoach.exe`；
+     - **评测与门禁证据路径**：列出所有新产出的 64 对初筛、256 对 × 三擂台终审 JSON、`bench_37_2`（0ms & 450ms）、Gate G2 ONNX 误差对齐、Gate L1 实机日志核验的路径与关键指标；
+     - **训练与数据仓库现场**：当前所有本机/Colab 训练目录的最新 `iteration / total_steps`、是否已停机或仍在后台运行（如在跑附 PID/日志路径，如已停附精确 `--resume auto` 命令）；`runs/dataset_37_2/` 与 `opponent_calibration_37_2.json` 最新样本量及是否已同步至 Google Drive（`1AeyzvnDhl4vWQQICki0o2jJ1wxq9S58X`）；
+     - **测试实证**：交回前在 GPU 空闲时运行 `.\.venv\Scripts\python.exe -m pytest tests\ -q` 并记录实际通过数与耗时；
+     - **踩坑、已否决方向与下一步建议**：列出新发现的根因、不要重复的失败实验，以及建议 Antigravity 接回后最先执行的 1–3 项动作。
