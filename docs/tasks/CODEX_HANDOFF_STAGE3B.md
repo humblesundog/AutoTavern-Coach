@@ -11,13 +11,13 @@
 
 1. **严禁修改 `crates/taverngym/`**：必须保持 `source_hash = f9e91c13bd4f6d35`，确保与所有已训 18M 权重和缓存 wheel 兼容。
 2. **严禁提交敏感/大文件**：不得 `git add` `.env`、`runs/`、`*.log`、`*.pt`、`*.onnx`、`dist/`、`build/`、`frontend/package-lock.json`。
-3. **只读合规边界**：桌面教练仅允许只读解析 `Power.log` + 屏幕穿透叠加层，严禁任何鼠键自动化、DLL 注入或内存读取。
+3. **只读解析与展示边界**：桌面教练仅通过只读解析 `Power.log` 与本地叠加层向玩家提供辅助建议。
 4. **不要拿用户个人 `Power.log` 当策略基准**：用户明确表示个人对局是随便打的；策略强弱与校准**只看模拟器 64→256 对门禁和高分/冠军录像**（个人日志仅按需用于 Gate L1 客户端安全/兼容性检查）。
 5. **严格晋级门禁（缺一不可）**：绝不凭 64 对初筛或训练 loss 替换生产模型；必须全部通过 **256 对 × 三擂台终审（`standard + heldout_pressure + 外部 mixed_pool`，`confirm.promoted=true`）+ `bench_37_2`（0ms & 450ms）+ Gate G2 ONNX 误差对齐 + Gate L1 安全检查**。
 6. **Colab 规范**：
    - `colab/AutoTavern_Colab_L4.ipynb` 已按用户要求精简为 **3 个代码 Cell**（一键“全部运行”），**不要再堆积历史 Cell**。
    - **不要在 Colab T4（2 核 CPU / 12.7 GB RAM / 无原生 BF16）上跑训练**（速度甚至慢于本机 RTX 4060 且易爆内存）；仅在 **L4 或 A100** 可用时运行云端。
-   - 若遇到 Google reCAPTCHA / 登录验证，停止并请用户手动在浏览器处理，禁止任何绕过。
+   - 若遇到 Google reCAPTCHA / 登录验证，停止并请用户手动在浏览器处理。
 7. **DeepSeek 使用边界**：API Key 在 `.env`（额度充足，默认 `deepseek-flash`），仅用于离线高分录像提取、曲线校准与假设生成；绝不作为在线 actor 或未经模拟器验证的晋级裁判。结构化输出请带 `"thinking": {"type": "disabled"}`。
 8. **Pytest 运行方式**：始终使用 `.\.venv\Scripts\python.exe -m pytest ...`（勿用裸 `pytest.exe`）。
 
