@@ -148,32 +148,31 @@ def discover_new_videos(
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--min-date", default="2026-12-03", help="Minimum Patch 37.2 video date (YYYY-MM-DD)")
-    ap.add_argument("--max-new-videos", type=int, default=40, help="Cap new videos processed per daily run")
-    ap.add_argument("--frames-per-video", type=int, default=10)
+    ap.add_argument("--min-date", default="2026-12-06", help="Minimum Patch 37.2 video date (YYYY-MM-DD)")
+    ap.add_argument("--max-new-videos", type=int, default=30, help="Cap new videos processed per daily run")
+    ap.add_argument("--target-frames", type=int, default=56, help="Target high-density event frames per match")
+    ap.add_argument("--scan-step-sec", type=int, default=4, help="Local ffmpeg dense scan step in seconds")
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--recency-half-life-days", type=float, default=2.5)
     ap.add_argument("--min-matches", type=int, default=10)
+    ap.add_argument("--run-layer2", action="store_true", help="Also run Layer 2 modal decision extraction & compile")
     ap.add_argument("--dry-run", action="store_true", help="Only discover and list new videos without annotating")
     args = ap.parse_args()
 
-    raw_paths = [
-        Path("runs/video/train_annotations/batch_37_2_expanded_raw.jsonl"),
-        Path("runs/video/train_annotations/batch_37_2_curves_raw.jsonl"),
-        Path("runs/video/train_annotations/guo_BV1SokvzuEgT_draft.jsonl"),
-        Path("runs/video/train_annotations/valeera_BV1UgkkzRELU_draft.jsonl"),
-    ]
-    existing = _load_existing_bvids(raw_paths)
-    new_videos = discover_new_videos(existing_bvids=existing, min_date=args.min_date)
+    # Only skip BVIDs already ingested into the high-density dataset_37_2 warehouse (or holdout)
+    existing = _load_existing_bvids([
+        Path("runs/dataset_37_2/trajectories/raw_events.jsonl"),
+    ])
+    new_videos = discover_new_videos(existing_bvids=existing, min_date=args.min_date, pages_per_query=2)
     if args.max_new_videos > 0:
         new_videos = new_videos[: args.max_new_videos]
 
-    cand_path = Path("runs/video/train_annotations/daily_roster_candidates.json")
+    cand_path = Path("runs/dataset_37_2/trajectories/daily_roster_candidates.json")
     cand_path.parent.mkdir(parents=True, exist_ok=True)
     cand_path.write_text(json.dumps(new_videos, ensure_ascii=False, indent=2), encoding="utf-8")
 
     summary: dict[str, Any] = {
-        "existing_bvids_count": len(existing),
+        "existing_high_density_bvids": len(existing),
         "new_videos_found": len(new_videos),
         "champions_found": sum(1 for v in new_videos if v["roster_tier"] == "champion"),
         "sample_new": [
@@ -186,30 +185,29 @@ def main() -> None:
         return
 
     py = sys.executable
-    subprocess.run(
-        [
-            py, "-u", "-X", "utf8", "-m", "scripts.deepseek_batch_curves",
-            "--candidates", str(cand_path),
-            "--frames-per-video", str(args.frames_per_video),
-            "--workers", str(args.workers),
-            "--min-date", args.min_date,
-        ],
-        check=True,
-    )
-    subprocess.run(
-        [
-            py, "-X", "utf8", "-m", "training.scripts.calibrate_opponents",
-            "--video", "runs/video/train_annotations/batch_37_2_expanded_train.jsonl",
-            "--video", "runs/video/train_annotations/batch_37_2_curves_consensus_train.jsonl",
-            "--video", "runs/video/train_annotations/guo_BV1SokvzuEgT_compiled.jsonl",
-            "--video", "runs/video/train_annotations/valeera_BV1UgkkzRELU_compiled.jsonl",
-            "--opponent-library", "runs/strategy_37_2/opponents_observed_v3.jsonl",
-            "--min-matches", str(args.min_matches),
-            "--recency-half-life-days", str(args.recency_half_life_days),
-            "--output", "runs/strategy_37_2/opponent_calibration_37_2.json",
-        ],
-        check=True,
-    )
+    ingest_cmd = [
+        py, "-u", "-X", "utf8", "-m", "scripts.deepseek_full_match_ingest",
+        "--candidates", str(cand_path),
+        "--scan-step-sec", str(args.scan_step_sec),
+        "--target-frames", str(args.target_frames),
+        "--workers", str(args.workers),
+        "--min-date", args.min_date,
+    ]
+    if args.run_layer2:
+        ingest_cmd.append("--run-layer2")
+    subprocess.run(ingest_cmd, check=True)
+
+    cal_cmd = [
+        py, "-X", "utf8", "-m", "training.scripts.calibrate_opponents",
+        "--video", "runs/dataset_37_2/trajectories/trajectories_train.jsonl",
+        "--video", "runs/video/train_annotations/batch_37_2_expanded_train.jsonl",
+        "--video", "runs/video/train_annotations/batch_37_2_curves_consensus_train.jsonl",
+        "--opponent-library", "runs/strategy_37_2/opponents_observed_v3.jsonl",
+        "--min-matches", str(args.min_matches),
+        "--recency-half-life-days", str(args.recency_half_life_days),
+        "--output", "runs/strategy_37_2/opponent_calibration_37_2.json",
+    ]
+    subprocess.run(cal_cmd, check=True)
     print(json.dumps(summary, ensure_ascii=False, indent=2))
 
 
