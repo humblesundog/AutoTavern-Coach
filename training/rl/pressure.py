@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 from datetime import datetime
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -11,6 +12,23 @@ from typing import Any
 import numpy as np
 
 from training.data.obs_parser import ObsLayout
+
+# Permanent held-out BVIDs that must never leak into training calibration curves.
+HOLDOUT_RECORDING_IDS: frozenset[str] = frozenset({"BV1kZCczeEjG", "BV1BekYz7EXC"})
+
+
+def assign_deterministic_split(recording_id: str, *, holdout_mod: int = 10) -> str:
+    """Deterministically partition a recording_id into 'train' or 'holdout' without leakage."""
+    rid = str(recording_id or "").strip()
+    if not rid:
+        return "train"
+    if rid in HOLDOUT_RECORDING_IDS:
+        return "holdout"
+    if holdout_mod > 1:
+        bucket = int(hashlib.sha256(rid.encode("utf-8")).hexdigest()[:8], 16) % holdout_mod
+        if bucket == 0:
+            return "holdout"
+    return "train"
 
 
 # Default curves are explicit baselines until calibrated from verified high-MMR train-split
@@ -24,7 +42,7 @@ _TIERS = DEFAULT_TIERS
 
 
 def load_opponent_calibration(path: str | Path | None) -> dict[str, dict[int, int]]:
-    """Load calibrated tier-upgrade turn curves from JSON, falling back safely to defaults."""
+    """Load calibrated tier-upgrade turn curves (and optional health-conditioned overrides) from JSON."""
     tiers = {k: dict(v) for k, v in DEFAULT_TIERS.items()}
     if not path:
         return tiers
@@ -39,6 +57,15 @@ def load_opponent_calibration(path: str | Path | None) -> dict[str, dict[int, in
                 t_int = int(t_str)
                 if 2 <= t_int <= 6:
                     tiers[profile][t_int] = max(1, int(round(float(turn_val))))
+    raw_health = data.get("tiers_by_health") or {}
+    for h_key in ("healthy", "low_hp"):
+        if isinstance(raw_health.get(h_key), dict):
+            parsed: dict[int, int] = dict(tiers["economy"])
+            for t_str, turn_val in raw_health[h_key].items():
+                t_int = int(t_str)
+                if 2 <= t_int <= 6:
+                    parsed[t_int] = max(1, int(round(float(turn_val))))
+            tiers[h_key] = parsed
     return tiers
 
 
@@ -79,26 +106,45 @@ def build_calibration_from_sources(
     *,
     min_matches_per_tier: int = 3,
     recency_half_life_days: float = 0.0,
+    champion_weight: float = 2.0,
 ) -> dict[str, Any]:
     """Calibrate opponent tier-upgrade curves from train-split video records & combat-observed logs.
 
-    Strictly ignores validation/holdout splits in video files so held-out evaluation never leaks
-    into training opponent curves. When records carry `recording_id`/`match_id`, deduplicates per
-    independent match using the earliest observed turn at each tier so multi-frame stays do not
-    bias upgrade timing or inflate sample counts. When `recency_half_life_days > 0`, applies
-    exponential recency weighting (`0.5 ** (age_days / half_life)`) so newer Patch 37.2 meta
-    matches carry higher weight.
+    Strictly ignores validation/holdout splits and permanent HOLDOUT_RECORDING_IDS so held-out
+    evaluation never leaks into training opponent curves. Deduplicates per independent match
+    using the earliest observed turn at each tier, supports exponential recency weighting
+    (`recency_half_life_days`), roster-tier weighting (`champion_weight` for tournament
+    champions vs 1.0 for high-MMR regulars), health-conditioned upgrade curves (`healthy` vs
+    `low_hp`), and per-turn board stat quantiles (`p50/p75/p90`).
     """
-    tier_turns: dict[int, list[tuple[int, float | None]]] = {t: [] for t in range(2, 7)}
-    tier_match_min_turn: dict[int, dict[str, tuple[int, float | None]]] = {t: {} for t in range(2, 7)}
-    turn_board_stats: dict[int, list[tuple[float, float | None]]] = {}
+    # Entry tuple: (turn_or_val, pub_ts, roster_weight)
+    tier_turns: dict[int, list[tuple[int, float | None, float]]] = {t: [] for t in range(2, 7)}
+    tier_match_min_turn: dict[int, dict[str, tuple[int, float | None, float]]] = {t: {} for t in range(2, 7)}
+    health_match_min_turn: dict[str, dict[int, dict[str, tuple[int, float | None, float]]]] = {
+        "healthy": {t: {} for t in range(2, 7)},
+        "low_hp": {t: {} for t in range(2, 7)},
+    }
+    health_unkeyed: dict[str, dict[int, list[tuple[int, float | None, float]]]] = {
+        "healthy": {t: [] for t in range(2, 7)},
+        "low_hp": {t: [] for t in range(2, 7)},
+    }
+    turn_board_stats: dict[int, list[tuple[float, float | None, float]]] = {}
     video_rows_used = 0
     video_rows_skipped_split = 0
+    champion_rows_used = 0
     opp_rows_used = 0
     sources: list[str] = []
     all_ts: list[float] = []
+    champ_w = max(1.0, float(champion_weight))
 
-    def _record_tier_turn(tier: int, turn: int, match_key: str | None, pub_ts: float | None) -> None:
+    def _record_tier_turn(
+        tier: int,
+        turn: int,
+        match_key: str | None,
+        pub_ts: float | None,
+        r_weight: float,
+        ehp: int | None = None,
+    ) -> None:
         if not (2 <= tier <= 6 and turn >= 1):
             return
         if pub_ts is not None:
@@ -106,11 +152,31 @@ def build_calibration_from_sources(
         if match_key:
             prev = tier_match_min_turn[tier].get(match_key)
             if prev is None or turn < prev[0]:
-                tier_match_min_turn[tier][match_key] = (turn, pub_ts if pub_ts is not None else (prev[1] if prev else None))
+                tier_match_min_turn[tier][match_key] = (
+                    turn,
+                    pub_ts if pub_ts is not None else (prev[1] if prev else None),
+                    max(r_weight, prev[2] if prev else 1.0),
+                )
             elif prev[1] is None and pub_ts is not None:
-                tier_match_min_turn[tier][match_key] = (prev[0], pub_ts)
+                tier_match_min_turn[tier][match_key] = (prev[0], pub_ts, max(r_weight, prev[2]))
+            elif r_weight > prev[2]:
+                tier_match_min_turn[tier][match_key] = (prev[0], prev[1], r_weight)
         else:
-            tier_turns[tier].append((turn, pub_ts))
+            tier_turns[tier].append((turn, pub_ts, r_weight))
+
+        if ehp is not None and ehp > 0:
+            h_bucket = "healthy" if ehp >= 22 else ("low_hp" if ehp <= 16 else None)
+            if h_bucket is not None:
+                if match_key:
+                    prev_h = health_match_min_turn[h_bucket][tier].get(match_key)
+                    if prev_h is None or turn < prev_h[0]:
+                        health_match_min_turn[h_bucket][tier][match_key] = (
+                            turn,
+                            pub_ts if pub_ts is not None else (prev_h[1] if prev_h else None),
+                            max(r_weight, prev_h[2] if prev_h else 1.0),
+                        )
+                else:
+                    health_unkeyed[h_bucket][tier].append((turn, pub_ts, r_weight))
 
     for raw_p in video_jsonl_paths or []:
         p = Path(raw_p)
@@ -121,30 +187,39 @@ def build_calibration_from_sources(
             if not line.strip():
                 continue
             row = json.loads(line)
-            if row.get("split") != "train":
+            rec_id = row.get("recording_id") or row.get("match_id") or row.get("bvid")
+            if row.get("split") != "train" or (isinstance(rec_id, str) and rec_id in HOLDOUT_RECORDING_IDS):
                 video_rows_skipped_split += 1
                 continue
             video_rows_used += 1
+            is_champ = str(row.get("roster_tier") or "").lower() == "champion"
+            if is_champ:
+                champion_rows_used += 1
+            r_weight = champ_w if is_champ else 1.0
             turn = row.get("turn")
             before = row.get("before") or {}
             after = row.get("after") or {}
             t_before = row.get("tier_before", before.get("tier"))
             t_after = row.get("tier_after", after.get("tier"))
-            rec_id = row.get("recording_id") or row.get("match_id")
+            hp_val = before.get("health") if isinstance(before.get("health"), (int, float)) else row.get("health")
+            arm_val = before.get("armor") if isinstance(before.get("armor"), (int, float)) else row.get("armor")
+            ehp: int | None = None
+            if isinstance(hp_val, (int, float)) and hp_val > 0:
+                ehp = int(round(float(hp_val) + (float(arm_val) if isinstance(arm_val, (int, float)) and arm_val > 0 else 0.0)))
             match_key = f"vid:{rec_id}" if rec_id else None
             pub_ts = _parse_pubdate_ts(row.get("pubdate"))
             if isinstance(turn, int) and turn >= 1:
                 if row.get("kind") == "upgrade" and isinstance(t_after, int) and 2 <= t_after <= 6:
-                    _record_tier_turn(t_after, turn, match_key, pub_ts)
+                    _record_tier_turn(t_after, turn, match_key, pub_ts, r_weight, ehp=ehp)
                 elif isinstance(t_before, int) and 2 <= t_before <= 6:
-                    _record_tier_turn(t_before, turn, match_key, pub_ts)
+                    _record_tier_turn(t_before, turn, match_key, pub_ts, r_weight, ehp=ehp)
                 board = before.get("board") or []
                 if board:
                     total_stats = sum(int(m.get("atk", 0)) + int(m.get("hp", 0)) for m in board)
                     if total_stats > 0:
-                        turn_board_stats.setdefault(turn, []).append((float(total_stats), pub_ts))
+                        turn_board_stats.setdefault(turn, []).append((float(total_stats), pub_ts, r_weight))
                 elif isinstance(row.get("board_total_stats"), (int, float)) and row["board_total_stats"] > 0:
-                    turn_board_stats.setdefault(turn, []).append((float(row["board_total_stats"]), pub_ts))
+                    turn_board_stats.setdefault(turn, []).append((float(row["board_total_stats"]), pub_ts, r_weight))
 
     for raw_p in opponent_library_paths or []:
         p = Path(raw_p)
@@ -166,23 +241,25 @@ def build_calibration_from_sources(
             o_id = rec.get("opponent_id") or rec.get("player_id")
             match_key = f"opp:{m_id}:{o_id}" if m_id else None
             pub_ts = _parse_pubdate_ts(rec.get("pubdate") or rec.get("timestamp"))
-            _record_tier_turn(tier, turn, match_key, pub_ts)
+            _record_tier_turn(tier, turn, match_key, pub_ts, 1.0)
             board = rec.get("board") or []
             if board and turn >= 1:
                 total_stats = sum(int(m.get("atk", 0)) + int(m.get("hp", 0)) for m in board)
                 if total_stats > 0:
-                    turn_board_stats.setdefault(turn, []).append((float(total_stats), pub_ts))
+                    turn_board_stats.setdefault(turn, []).append((float(total_stats), pub_ts, 1.0))
 
     ref_ts = max(all_ts) if all_ts else None
     use_recency = recency_half_life_days > 0.0 and ref_ts is not None
+    use_weights = use_recency or (champion_rows_used > 0 and champ_w != 1.0)
 
-    def _weight_for(ts: float | None) -> float:
+    def _weight_for(ts: float | None, r_weight: float = 1.0) -> float:
+        base = float(r_weight)
         if not use_recency:
-            return 1.0
+            return base
         if ts is None:
-            return 0.5
+            return base * 0.5
         age_days = max(0.0, (ref_ts - ts) / 86400.0)
-        return float(0.5 ** (age_days / recency_half_life_days))
+        return float(base * (0.5 ** (age_days / recency_half_life_days)))
 
     min_req = max(1, int(min_matches_per_tier))
     calibrated: dict[str, dict[int, int]] = {k: dict(v) for k, v in DEFAULT_TIERS.items()}
@@ -196,9 +273,9 @@ def build_calibration_from_sources(
         independent_matches_per_tier[str(tier)] = len(match_entries)
         if len(entries) >= min_req:
             arr = np.asarray([e[0] for e in entries], dtype=np.float64)
-            wts = np.asarray([_weight_for(e[1]) for e in entries], dtype=np.float64)
+            wts = np.asarray([_weight_for(e[1], e[2]) for e in entries], dtype=np.float64)
             # Fast-leveling (scaling) = 25th pct, balanced (economy) = median, tempo = 75th pct
-            if use_recency:
+            if use_weights:
                 q25, q50, q75 = _weighted_quantiles(arr, wts, (0.25, 0.50, 0.75))
             else:
                 q25, q50, q75 = np.quantile(arr, (0.25, 0.50, 0.75))
@@ -216,26 +293,64 @@ def build_calibration_from_sources(
             calibrated[profile][tier] = max(prev + 1, calibrated[profile][tier])
             prev = calibrated[profile][tier]
 
+    # Health-conditioned tier curves (healthy >= 22 EHP vs low_hp <= 16 EHP)
+    tiers_by_health: dict[str, dict[int, int]] = {}
+    health_match_counts: dict[str, dict[str, int]] = {}
+    for h_bucket in ("healthy", "low_hp"):
+        h_curve = dict(calibrated["economy"])
+        h_counts: dict[str, int] = {}
+        any_calibrated = False
+        for tier in range(2, 7):
+            h_entries = health_unkeyed[h_bucket][tier] + list(health_match_min_turn[h_bucket][tier].values())
+            h_counts[str(tier)] = len(h_entries)
+            if len(h_entries) >= min_req:
+                arr = np.asarray([e[0] for e in h_entries], dtype=np.float64)
+                wts = np.asarray([_weight_for(e[1], e[2]) for e in h_entries], dtype=np.float64)
+                med = _weighted_quantiles(arr, wts, (0.50,))[0] if use_weights else float(np.median(arr))
+                h_curve[tier] = max(tier, int(round(med)))
+                any_calibrated = True
+        prev = 1
+        for tier in range(2, 7):
+            h_curve[tier] = max(prev + 1, h_curve[tier])
+            prev = h_curve[tier]
+        health_match_counts[h_bucket] = h_counts
+        if any_calibrated:
+            tiers_by_health[h_bucket] = h_curve
+
     turn_median_stats: dict[str, float] = {}
+    turn_stats_quantiles: dict[str, dict[str, float | int]] = {}
     for t, vals in sorted(turn_board_stats.items()):
         arr = np.asarray([v[0] for v in vals], dtype=np.float64)
-        if use_recency:
-            wts = np.asarray([_weight_for(v[1]) for v in vals], dtype=np.float64)
-            med = _weighted_quantiles(arr, wts, (0.50,))[0]
+        if use_weights:
+            wts = np.asarray([_weight_for(v[1], v[2]) for v in vals], dtype=np.float64)
+            q50, q75, q90 = _weighted_quantiles(arr, wts, (0.50, 0.75, 0.90))
         else:
-            med = float(np.median(arr))
-        turn_median_stats[str(t)] = round(med, 1)
+            q50, q75, q90 = np.quantile(arr, (0.50, 0.75, 0.90))
+        turn_median_stats[str(t)] = round(float(q50), 1)
+        turn_stats_quantiles[str(t)] = {
+            "n": int(len(vals)),
+            "p50": round(float(q50), 1),
+            "p75": round(float(q75), 1),
+            "p90": round(float(q90), 1),
+        }
 
     summary = {
         "tiers": {p: {str(k): v for k, v in d.items()} for p, d in calibrated.items()},
+        "tiers_by_health": {
+            hb: {str(k): v for k, v in d.items()} for hb, d in tiers_by_health.items()
+        },
+        "health_match_counts": health_match_counts,
         "tier_sample_counts": tier_sample_counts,
         "independent_matches_per_tier": independent_matches_per_tier,
         "calibrated_tiers": calibrated_tiers,
         "min_matches_per_tier": min_req,
         "turn_median_board_stats": turn_median_stats,
+        "turn_board_stats_quantiles": turn_stats_quantiles,
         "provenance": {
             "sources": sources,
             "video_train_rows_used": video_rows_used,
+            "champion_rows_used": champion_rows_used,
+            "champion_weight": champ_w,
             "video_non_train_rows_skipped": video_rows_skipped_split,
             "opponent_combat_rows_used": opp_rows_used,
             "recency_half_life_days": recency_half_life_days if use_recency else 0.0,
@@ -283,10 +398,17 @@ def fast_pressure_action(
         # Prefer rightmost board placement or magnetize when available
         return int(layout.a_play + plays[0])
 
-    # Calibrated tier upgrade schedule
-    if mask[layout.a_upgrade] and tier < 6 and turn >= curve[tier + 1]:
+    # Calibrated tier upgrade schedule (dynamically health-conditioned when calibrated)
+    if mask[layout.a_upgrade] and tier < 6:
+        next_tier = tier + 1
+        target_turn = curve[next_tier]
+        if tiers is not None:
+            if health <= 16 and "low_hp" in tiers and next_tier in tiers["low_hp"]:
+                target_turn = max(target_turn, tiers["low_hp"][next_tier])
+            elif health >= 24 and profile != "tempo" and "healthy" in tiers and next_tier in tiers["healthy"]:
+                target_turn = min(target_turn, tiers["healthy"][next_tier])
         hp_floor = 14 if profile == "tempo" else 8
-        if health > hp_floor or tier <= 2:
+        if turn >= target_turn and (health > hp_floor or tier <= 2):
             return int(layout.a_upgrade)
 
     # Parse board & shop minion features directly from observation slice

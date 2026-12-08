@@ -43,6 +43,12 @@ def main() -> None:
         default=0.0,
         help="Exponential recency half-life in days (0 = unweighted; e.g. 3.0 weights newer Patch 37.2 matches higher).",
     )
+    ap.add_argument(
+        "--champion-weight",
+        type=float,
+        default=2.0,
+        help="Relative weight multiplier for tournament-champion (`roster_tier=='champion'`) matches vs 1.0 regulars.",
+    )
     args = ap.parse_args()
     summary = build_calibration_from_sources(
         video_jsonl_paths=args.video,
@@ -50,6 +56,7 @@ def main() -> None:
         output_path=args.output,
         min_matches_per_tier=args.min_matches,
         recency_half_life_days=args.recency_half_life_days,
+        champion_weight=args.champion_weight,
     )
     print(json.dumps(summary, indent=2, ensure_ascii=False))
 

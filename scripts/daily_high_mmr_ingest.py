@@ -197,6 +197,14 @@ def main() -> None:
         ingest_cmd.append("--run-layer2")
     subprocess.run(ingest_cmd, check=True)
 
+    if args.run_layer2 and Path("runs/dataset_37_2/decisions_verified/modal_pairs_index.jsonl").is_file():
+        modal_cmd = [
+            py, "-u", "-X", "utf8", "-m", "scripts.extract_modal_choices_37_2",
+            "--resume",
+            "--workers", str(max(1, min(6, args.workers))),
+        ]
+        subprocess.run(modal_cmd, check=True)
+
     cal_cmd = [
         py, "-X", "utf8", "-m", "training.scripts.calibrate_opponents",
         "--video", "runs/dataset_37_2/trajectories/trajectories_train.jsonl",
@@ -205,6 +213,7 @@ def main() -> None:
         "--opponent-library", "runs/strategy_37_2/opponents_observed_v3.jsonl",
         "--min-matches", str(args.min_matches),
         "--recency-half-life-days", str(args.recency_half_life_days),
+        "--champion-weight", "2.0",
         "--output", "runs/strategy_37_2/opponent_calibration_37_2.json",
     ]
     subprocess.run(cal_cmd, check=True)
