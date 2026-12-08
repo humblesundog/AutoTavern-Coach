@@ -193,3 +193,11 @@ $control = Join-Path $runRoot 't04-pfsp-s1041/checkpoints/latest.pt'
   - **关键机制结论与下一步建议**：
     - Stage 3 的三项底层升级（22-match 新校准曲线 + 多快照无放回 PFSP + 冠军锚点 `iter_00042`）已彻底扭转 Stage 2 后段过拟合（对比 Stage 2 `iter_00078` 的 `standard -0.203`，Arm A 在仅 3.24M 步内已转正至 `standard +0.095 / mixed_pool +0.084 / bench_37_2 0.3935`）。
     - 下一步等 Colab L4/A100 恢复库存后，建议两条高胜率路线：① 将 Arm A 从 `latest.pt`（3.24M 步）继续延跑至 **10M–15M 步**（因为 `lr=6e-6` 下 `approx_kl ≈ 0.0005`，3.24M 步仅走了约 1/3 阶段）；② 异构对手池应改用**同强度的独立策略**（例如 `Arm A iter_00012` + 独立随机种子分支 + 基于 `iter_00042` 新蒸馏的搜索教师），不再混入明显偏弱的早期 `iter_00480` / `Stage 1 iter_00038`。
+
+- **T04-M9（高分录像数据放量利用升级 + 3-Cell 一键 Colab + 本机 RTX 4060 Stage 3b 推进至 4.75M 步 + 交接 Codex） / 代码与审校已完成，本机训练运行中 / Antigravity → Codex**。
+  - **高分录像校准与 Layer 2 弹窗提取升级（`c3fd995`、`590cd16`，`independent-reviewer` 复查 `PASS`）**：
+    - `training/rl/pressure.py` & `training/scripts/calibrate_opponents.py`：新增 `champion_weight=2.0` 冠军分层加权、`_row_is_holdout_video`（同时校验 `bvid/recording_id/match_id` 去 `-m\d+` 后缀与 `BV*` 确定性留出切分，彻底封堵留出泄漏）、无同局幸存者偏差的血线条件化升本（`tiers_by_health`：`healthy >=22` vs `low_hp <=16`，同步接入 `fast_pressure_action` 与 `pressure_action`）、每回合身材 `P50/P75/P90` 分位。重建并同步至 Drive（`1AeyzvnDhl4vWQQICki0o2jJ1wxq9S58X`）的 `opponent_calibration_37_2.json` 含 `1,975` 训练行（`576` 冠军行，严格剔除 `303` 留出行），全 5 档独立对局 `34 / 47 / 90 / 95 / 58`。
+    - 新增 `scripts/extract_modal_choices_37_2.py`（1120px 中央弹窗放大 + 视觉真弹窗门控 + `CatalogMatcher` 校验 + 无偏 `offered_with_choice` 选率表 + 确定性 `train/holdout` 切分），在现有 `267` 条弹窗候选中将有效率从 `0/208` 提升至 **`61` 条校验通过**（`44 verified_choice + 17 verified_options_only`，`37 train / 7 holdout`，详见 `runs/dataset_37_2/decisions_verified/modal_atlas_37_2.json`），并已自动接入 `scripts/daily_high_mmr_ingest.py --run-layer2`。
+  - **Colab 精简与本机 RTX 4060 接力**：
+    - `colab/AutoTavern_Colab_L4.ipynb` 已精简为 3 个代码 Cell 一键启动 Stage 3b（`a6c0fe9`，已同步 Drive）；Colab 当前仅连上 2 核 T4（已劝退不跑），改由本机 RTX 4060 运行 `runs/s15_37_2_stage3b_peer_local_s3042`（起点 `Arm A iter_00012` + 同强度锁定池 `iter_00042 + Arm B iter_00008`），已稳步推进至 **Iter 70+（`4,754,201+ / 6,000,000` 步，`79.2%+`，对机器人 `eval_avg_place=1.781 / Top4 96.88%`）**。
+  - **交接 Codex**：完整可执行接棒说明已落盘至 `docs/tasks/CODEX_HANDOFF_STAGE3B.md`，并通过 `codex exec` 完成实时会话握手，待本机跑满 6M 步后由 Codex 接续执行 64→256 对严格晋级终审与后续高分数据闭环扩展。
