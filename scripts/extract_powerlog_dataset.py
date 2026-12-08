@@ -143,7 +143,7 @@ def extract_powerlog_decisions(
                 try:
                     game, slots = snapshot_to_game_with_slot_map(data)
                     legal = game.legal_mask(0)
-                    state_json = json.loads(game.to_json())
+                    state_json = json.loads(game.state_json())
                     if req_type == "choice" and slots.get("choice_kind"):
                         choice = snap.pending_choice
                         if choice and choice["count_min"] == choice["count_max"] == 1:

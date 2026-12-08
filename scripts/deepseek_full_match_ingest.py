@@ -219,13 +219,17 @@ def _download_and_select_events(
 
     ffmpeg_exe = _ffmpeg()
     try:
-        # Single fast sequential decode at 1/scan_step_sec fps
+        # Fast keyframe-only sequential scan (~50-100x faster than decoding every 60fps frame)
         subprocess.run(
             [
                 ffmpeg_exe,
                 "-y",
+                "-skip_frame",
+                "nokey",
                 "-i",
                 str(vid_file),
+                "-vsync",
+                "vfr",
                 "-vf",
                 f"fps=1/{max(1, scan_step_sec)}",
                 "-q:v",
@@ -236,6 +240,24 @@ def _download_and_select_events(
             check=False,
         )
         seq_files = sorted(scan_dir.glob("seq_*.jpg"))
+        if len(seq_files) < 12:
+            # Fallback if keyframes are sparse
+            subprocess.run(
+                [
+                    ffmpeg_exe,
+                    "-y",
+                    "-i",
+                    str(vid_file),
+                    "-vf",
+                    f"fps=1/{max(1, scan_step_sec)}",
+                    "-q:v",
+                    "3",
+                    str(scan_dir / "seq_%05d.jpg"),
+                ],
+                capture_output=True,
+                check=False,
+            )
+            seq_files = sorted(scan_dir.glob("seq_*.jpg"))
         dense = [(idx * scan_step_sec, p) for idx, p in enumerate(seq_files, start=1)]
         selected = select_key_event_frames(dense, target_frames=target_frames)
 
